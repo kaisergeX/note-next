@@ -4,7 +4,7 @@ import {requireAuth} from '~/server-utils'
 export default async function EncryptedCollection() {
   const {userInfo} = await requireAuth()
   return (
-    <main>
+    <main className="flex min-h-0 flex-1 flex-col">
       <EncryptedWorkspace
         ownerId={userInfo.id}
         enrollmentEnabled={

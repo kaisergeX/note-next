@@ -410,7 +410,7 @@ export default function EncryptedWorkspace({
       className={
         vault
           ? 'bg-paper text-ink mx-auto w-full max-w-7xl space-y-4 p-4 sm:p-6'
-          : 'bg-paper text-ink mx-auto w-full max-w-5xl px-4 pt-6 pb-14 sm:px-6'
+          : 'bg-paper text-ink mx-auto my-auto w-full max-w-5xl px-4 pt-6 pb-14 sm:px-6'
       }
     >
       {vault && (

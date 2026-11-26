@@ -617,7 +617,8 @@
       "activate": "Activate encrypted notes",
       "restart": "Discard and restart",
       "setup": "Use a passphrase",
-      "disabled": "New vault enrollment is disabled."
+      "disabled": "New vault enrollment is currently closed.",
+      "disabledHint": "You can set up an encrypted vault for this account once enrollment opens on this service."
     },
     "emptyNote": "Empty note",
     "title": "Notes",

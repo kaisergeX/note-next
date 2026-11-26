@@ -617,7 +617,8 @@
       "activate": "Kích hoạt ghi chú mã hóa",
       "restart": "Bỏ và bắt đầu lại",
       "setup": "Dùng cụm mật khẩu",
-      "disabled": "Đã tắt đăng ký kho mới."
+      "disabled": "Đã tạm đóng đăng ký kho mới.",
+      "disabledHint": "Bạn có thể thiết lập kho mã hóa cho tài khoản này khi dịch vụ này mở đăng ký."
     },
     "emptyNote": "Ghi chú trống",
     "title": "Ghi chú",

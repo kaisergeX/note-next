@@ -754,6 +754,33 @@ export function VaultControls({
   )
   if (!vault) {
     const disabled = !candidate && !enrollmentEnabled
+    if (disabled) {
+      return (
+        <section
+          aria-label={t('heading')}
+          className="grid gap-y-5 md:grid-cols-2 md:gap-x-12 lg:gap-x-16"
+        >
+          <SetupScene stage="setup" />
+          <div className="min-w-0 md:col-start-2 md:row-start-1 md:self-end">
+            <h1
+              ref={setupHeading}
+              tabIndex={-1}
+              className="font-serif text-4xl font-normal tracking-tight outline-none sm:text-5xl"
+            >
+              {t('heading')}
+            </h1>
+          </div>
+          <div className="min-w-0 md:col-start-2 md:row-start-2">
+            <p className="text-ink text-base leading-relaxed">
+              {t('disabled')}
+            </p>
+            <p className="text-ink-muted mt-2 text-sm leading-relaxed">
+              {t('disabledHint')}
+            </p>
+          </div>
+        </section>
+      )
+    }
     return (
       <section
         aria-label={t('heading')}
@@ -1009,7 +1036,7 @@ export function VaultControls({
                       className="min-h-0 overflow-hidden"
                       inert={pending !== 'primary'}
                     >
-                      <div className="space-y-3 px-3 pb-3">
+                      <div className="space-y-3 px-3 pt-1 pb-3">
                         {setupMethod === 'passphrase' ? (
                           <div className={secretFieldClass}>
                             <Input
@@ -1085,7 +1112,7 @@ export function VaultControls({
                       className="min-h-0 overflow-hidden"
                       inert={pending !== 'recovery'}
                     >
-                      <div className="space-y-3 px-3 pb-3">
+                      <div className="space-y-3 px-3 pt-1 pb-3">
                         <div className={secretFieldClass}>
                           <Input
                             ref={verifyEntry}
