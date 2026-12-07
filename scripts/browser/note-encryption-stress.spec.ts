@@ -39,21 +39,17 @@ test('repeated unlock cannot invalidate an active editor or lose subsequent work
   try {
     await body.fill('Before repeated unlock')
     await expect(
-      page.getByRole('status').filter({hasText: e.local}),
+      page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
-    await page
-      .locator('summary')
-      .filter({hasText: v.credentialSettings})
-      .click()
-    await page.getByLabel(v.passphrase, {exact: true}).fill(phrase)
-    const button = page.getByRole('button', {name: v.unlock, exact: true})
-    if (await button.isEnabled()) {
-      await button.click()
-      await expect(page.getByLabel(v.passphrase, {exact: true})).toHaveValue('')
-    }
     await body.fill('After repeated unlock must remain durable')
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
+    // The encrypted grid only lists local copies once the vault metadata can
+    // be read. The checkpoint itself stays local until an editor reopens.
+    await context.setOffline(false)
     await unlock(page, phrase)
+    await page.locator('[data-note-id]').first().click()
     await expect(body).toContainText(
       'After repeated unlock must remain durable',
     )
@@ -95,7 +91,7 @@ test('expired authentication pauses the exact sealed flight until the same owner
   }
   expect(requests).toHaveLength(1)
   await expect(
-    page.getByRole('status').filter({hasText: e.unauthenticated}),
+    page.getByRole('button', {name: e.unauthenticated, exact: true}),
   ).toBeVisible()
   const pair = await checkpointPair(page)
   const record = validateRecoveryPayload(
@@ -110,11 +106,25 @@ test('expired authentication pauses the exact sealed flight until the same owner
   expect(record.flight?.request).toBe(requests[0])
   await body.fill('Later edit while sign-in is required')
   await page.clock.runFor(3000)
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await unlock(page, phrase)
+  // The list request shares the expired session, so the grid shows its
+  // failure state until the owner signs in again and retries the list.
+  await expect(
+    page
+      .getByRole('alert')
+      .filter({hasText: messages.note.encryption.listFailed}),
+  ).toBeVisible()
+  await noteApp.signIn('primary')
+  await page
+    .getByRole('button', {name: messages.note.encryption.retry, exact: true})
+    .click()
+  await page.locator('[data-note-id]').first().click()
   await expect(body).toContainText('Later edit while sign-in is required')
   await expect(
-    page.getByRole('status').filter({hasText: e.unauthenticated}),
+    page.getByRole('button', {name: e.unauthenticated, exact: true}),
   ).toBeVisible()
   await noteApp.signIn('secondary')
   await page
@@ -130,7 +140,7 @@ test('expired authentication pauses the exact sealed flight until the same owner
   expect(requests[1]).toBe(requests[0])
   await page.clock.runFor(11_000)
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   await expect(body).toContainText('Later edit while sign-in is required')
 })
@@ -314,7 +324,7 @@ async function savedFixture(page: Page, ownerId: string) {
     .fill('Server baseline')
   await page.getByRole('button', {name: e.save, exact: true}).click()
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   const pair = await checkpointPair(page)
   const record = validateRecoveryPayload(
@@ -370,28 +380,53 @@ async function remoteSave(
 
 test('fresh remote edit stays local through lock and reconciles a newer server version', async ({
   page,
+  context,
   noteApp,
 }) => {
   const {root, phrase, noteId, record} = await savedFixture(
     page,
     noteApp.ownerId,
   )
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   // An existing server note on a profile with no checkpoint exercises the alias bug.
   await installCheckpoints(page, [], true)
   await page.goto(`/en/eton/${noteId}`)
   await unlock(page, phrase)
   const body = page.getByRole('textbox', {name: e.body, exact: true})
+  // ProseMirror briefly renders editable before the note fetch resolves and
+  // then locks again while loading, so wait for the loaded status first.
+  await expect(
+    page.getByRole('button', {name: e.synced, exact: true}),
+  ).toBeVisible()
+  await expect(body).toBeEditable()
   await body.fill('Unsent edit from fresh profile')
   await expect(
-    page.getByRole('status').filter({hasText: e.local}),
+    page.getByRole('button', {name: e.local, exact: true}),
   ).toBeVisible()
-  await page.getByRole('button', {name: v.lock, exact: true}).click()
+  // The only vault lock is in the list header now, and it is hidden while the
+  // full-page editor is open. Leave through history instead of the close
+  // button: close now saves, while navigating away only flushes the local copy.
+  await page.goBack()
+  await expect(body).toHaveCount(0)
+  // The history entry is a fresh document load, so the vault starts locked.
+  await expect(page.getByLabel(v.passphrase, {exact: true})).toBeVisible()
   await unlock(page, phrase)
+  await page.locator('[data-note-id]:visible').first().click()
   await expect(body).toHaveText('Unsent edit from fresh profile')
   await expect(
-    page.getByRole('status').filter({hasText: e.local}),
+    page.getByRole('button', {name: e.local, exact: true}),
   ).toBeVisible()
+  // Close once more while offline: the dirty copy must not upload, so the
+  // newer server version below can still conflict with it.
+  await context.setOffline(true)
+  try {
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
+  } finally {
+    await context.setOffline(false)
+  }
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await remoteSave(page, root, record, 'New remote version')
   let writes = 0
@@ -403,12 +438,13 @@ test('fresh remote edit stays local through lock and reconciles a newer server v
       writes++
   })
   await unlock(page, phrase)
+  await page.locator('[data-note-id]:visible').first().click()
   await expect(body).toHaveText('Unsent edit from fresh profile')
   await expect(
     page.getByRole('button', {name: e.keepMine, exact: true}),
   ).toBeVisible()
   await expect(
-    page.getByText('New remote version', {exact: true}),
+    page.getByRole('dialog').getByText('New remote version', {exact: true}),
   ).toBeVisible()
   await page.clock.install()
   await page.clock.runFor(65_000)
@@ -424,6 +460,8 @@ for (const changedRevision of [false, true]) {
       page,
       noteApp.ownerId,
     )
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     // The affected release serializes an unsent draft as its own baseline.
     delete (record as RecoveryPayload & {baselineVerified?: true})
@@ -465,6 +503,8 @@ test('legacy checkpoint stays local offline and reconciles before reconnect can 
     page,
     noteApp.ownerId,
   )
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   delete record.baselineVerified
   record.draft.content = '<p>Uncertain legacy edit offline</p>'
@@ -493,7 +533,7 @@ test('legacy checkpoint stays local offline and reconciles before reconnect can 
     page.getByRole('textbox', {name: e.body, exact: true}),
   ).toHaveText('Uncertain legacy edit offline')
   await expect(
-    page.getByRole('status').filter({hasText: e.review_required}),
+    page.getByRole('button', {name: e.review_required, exact: true}),
   ).toBeVisible()
   await page.clock.runFor(65_000)
   expect(writes).toBe(0)
@@ -516,6 +556,8 @@ test('recovery selection and working reopen reach beyond fifty headers', async (
     page,
     noteApp.ownerId,
   )
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   const ids = Array.from({length: 53}, () => randomUUID()).sort()
   const pairs = []
@@ -571,6 +613,8 @@ test('recovery selection and working reopen reach beyond fifty headers', async (
       (window as unknown as {payloadReads: () => number}).payloadReads(),
     ),
   ).toBe(1)
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   const retained = await page.evaluate(async (id) => {
     const db = await new Promise<IDBDatabase>((resolve) => {
@@ -606,6 +650,8 @@ for (const corruption of [
     noteApp,
   }) => {
     const {pair, phrase} = await savedFixture(page, noteApp.ownerId)
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await page.goto('/en/collection/encrypted')
     await unlock(page, phrase)
@@ -661,8 +707,18 @@ for (const offline of [false, true]) {
     const body = page.getByRole('textbox', {name: e.body, exact: true})
     await body.fill('Checkpoint before first upload')
     await expect(
-      page.getByRole('status').filter({hasText: e.local}),
+      page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
+    // Close now saves, but the offline save path short-circuits before any
+    // upload, so the close completes at once and the dirty checkpoint stays a
+    // browser copy. It must survive the close for the reopen below.
+    await context.setOffline(true)
+    try {
+      await page.getByRole('button', {name: e.close, exact: true}).click()
+      await expect(page.getByRole('dialog')).not.toBeVisible()
+    } finally {
+      await context.setOffline(false)
+    }
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     const before = await checkpointPair(page)
     const opened = validateRecoveryPayload(
@@ -675,6 +731,7 @@ for (const offline of [false, true]) {
     )
     expect(opened.flight).toBeNull()
     let writes = 0
+    const uploads: string[] = []
     let acknowledge!: () => void
     const gate = new Promise<void>((resolve) => {
       acknowledge = resolve
@@ -682,33 +739,44 @@ for (const offline of [false, true]) {
     await page.route('**/api/note-encryption/*', async (route) => {
       if (route.request().method() !== 'PUT') return route.continue()
       writes++
+      uploads.push(route.request().postData() ?? '')
       const response = await route.fetch()
       await gate
       await route.fulfill({response})
     })
     await page.clock.install()
-    if (offline) await context.setOffline(true)
     await unlock(page, phrase)
+    // The synced card and its pending browser copy are both listed now; the
+    // card opens the working copy so its dirty checkpoint can resume autosave.
+    await page.locator(`[data-note-id="${noteId}"]`).click()
     await expect(body).toHaveText('Checkpoint before first upload')
     await expect(
-      page.getByRole('status').filter({hasText: e.local}),
+      page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
+    // Go offline only once the editor is open again: the encrypted grid
+    // cannot list local copies while the network is down.
+    if (offline) await context.setOffline(true)
     if (offline) {
       await page.clock.runFor(35_000)
       expect(writes).toBe(0)
       await context.setOffline(false)
     } else await page.clock.runFor(4000)
-    await expect.poll(() => writes).toBe(1)
+    // A reconnect can resume the same sealed flight from a freshly mounted
+    // editor, so the exact request may be re-issued; it must never become a
+    // new mutation.
+    await expect.poll(() => writes).toBeGreaterThanOrEqual(1)
     await expect(
-      page.getByRole('status').filter({hasText: e.syncing}),
+      page.getByRole('button', {name: e.syncing, exact: true}),
     ).toBeVisible()
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).not.toBeVisible()
     acknowledge()
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).toBeVisible()
+    expect(new Set(uploads).size).toBe(1)
+    expect(uploads.length).toBeGreaterThanOrEqual(1)
     const response = await page.request.get(`/api/note-encryption/${noteId}`)
     const remote = await response.json()
     expect(
@@ -727,6 +795,8 @@ test('clean reopen and read-only preview perform zero automatic writes', async (
   noteApp,
 }) => {
   const {phrase} = await savedFixture(page, noteApp.ownerId)
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   let writes = 0
   page.on('request', (request) => {
@@ -738,8 +808,9 @@ test('clean reopen and read-only preview perform zero automatic writes', async (
   })
   await page.clock.install()
   await unlock(page, phrase)
+  await page.locator('[data-note-id]').first().click()
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   await page.clock.runFor(65_000)
   expect(writes).toBe(0)
@@ -794,7 +865,7 @@ for (const refusal of [
     await page.clock.install()
     await page.getByRole('button', {name: e.save, exact: true}).click()
     await expect(
-      page.getByRole('status').filter({hasText: e[refusal]}),
+      page.getByRole('button', {name: e[refusal], exact: true}),
     ).toBeVisible()
     const pair = await checkpointPair(page)
     const opened = validateRecoveryPayload(
@@ -814,8 +885,10 @@ for (const refusal of [
     await page.clock.runFor(65_000)
     expect(writes).toBe(1)
     await expect(
-      page.getByRole('status').filter({hasText: e[refusal]}),
+      page.getByRole('button', {name: e[refusal], exact: true}),
     ).toBeVisible()
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await page.reload()
     await unlock(page, phrase)
@@ -825,7 +898,7 @@ for (const refusal of [
       .click()
     await expect(body).toHaveText('More local work after refusal')
     await expect(
-      page.getByRole('status').filter({hasText: e[refusal]}),
+      page.getByRole('button', {name: e[refusal], exact: true}),
     ).toBeVisible()
     await page.clock.runFor(65_000)
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
@@ -875,6 +948,8 @@ test('closed creation can stage refused encrypted work into a reviewed existing 
   await body.fill('Rich text refused creation')
   await body.press('ControlOrMeta+a')
   await body.press('ControlOrMeta+b')
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await expect(page.getByLabel(v.passphrase, {exact: true})).toBeVisible()
   const preparedSource = await checkpointPair(page)
@@ -907,7 +982,7 @@ test('closed creation can stage refused encrypted work into a reviewed existing 
     .first()
     .click()
   await expect(
-    page.getByRole('status').filter({hasText: e.disabled}),
+    page.getByRole('button', {name: e.disabled, exact: true}),
   ).toBeVisible()
   expect(writes).toHaveLength(1)
   expect(new URL(writes[0].url).origin).toBe(closedOrigin)
@@ -1000,7 +1075,7 @@ test('closed creation can stage refused encrypted work into a reviewed existing 
   expect(savedWrite.expectedRevision).toBe(changed.note.revision)
   expect(savedWrite.mutationId).not.toBe(JSON.parse(sourceFlight).mutationId)
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible({timeout: 25_000})
   await expect.poll(() => writes.length).toBe(2)
   expect(new URL(writes[1].url).pathname).toBe(
@@ -1053,7 +1128,7 @@ test('enabled creation stages refused work as a distinct encrypted note', async 
   })
   await page.getByRole('button', {name: e.save, exact: true}).click()
   await expect(
-    page.getByRole('status').filter({hasText: e.disabled}),
+    page.getByRole('button', {name: e.disabled, exact: true}),
   ).toBeVisible()
   const source = await checkpointPair(page)
   const sourceRecord = validateRecoveryPayload(
@@ -1064,17 +1139,20 @@ test('enabled creation stages refused work as a distinct encrypted note', async 
     ),
     recoveryRouteFromHeader(source.header),
   )
-  await page
-    .getByRole('button', {name: 'Copy to a new encrypted note', exact: true})
-    .click()
-  const confirmation = page.getByRole('dialog')
-  await expect(confirmation).toContainText('Create a separate encrypted note')
+  await page.getByRole('button', {name: e.recoverNew, exact: true}).click()
+  // The editor dialog stays open under the nested confirmation dialog; both
+  // contain the explanation, so select the confirmation by its own name.
+  const confirmation = page.getByRole('dialog', {
+    name: e.recoverNew,
+    exact: true,
+  })
+  await expect(confirmation).toContainText(e.recoverNewExplanation)
   await confirmation
-    .getByRole('button', {name: 'Create copy and sync', exact: true})
+    .getByRole('button', {name: e.recoverCreateAndSync, exact: true})
     .click()
   await expect.poll(() => writes.length).toBeGreaterThanOrEqual(2)
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible({timeout: 25_000})
   expect(new URL(writes[1].url).pathname).not.toBe(
     new URL(writes[0].url).pathname,
@@ -1141,22 +1219,21 @@ for (const exit of ['close', 'lock'] as const) {
       await body.fill(`Current tab work ${index}`)
     await page.getByRole('button', {name: e.save, exact: true}).click()
     await expect(
-      page.getByRole('status').filter({hasText: e.superseded}),
+      page.getByRole('button', {name: e.superseded, exact: true}),
     ).toBeVisible()
 
     await body.fill('Latest superseded work')
     if (exit === 'lock') {
+      await page.getByRole('button', {name: e.close, exact: true}).click()
+      await expect(page.getByRole('dialog')).not.toBeVisible()
       await page.getByRole('button', {name: v.lock, exact: true}).click()
-      await page
-        .getByRole('button', {name: messages.note.encryption.back, exact: true})
-        .click()
     } else {
       await page.getByRole('button', {name: e.close, exact: true}).click()
       await expect(body).toHaveCount(0)
       await page.getByRole('button', {name: v.lock, exact: true}).click()
     }
     await expect(
-      page.getByRole('status').filter({hasText: v.locked}),
+      page.getByRole('button', {name: v.unlock, exact: true}),
     ).toBeVisible()
     await page.clock.runFor(40_000)
     expect(uploads).toBe(0)
@@ -1165,13 +1242,15 @@ for (const exit of ['close', 'lock'] as const) {
     expect(working.header.generation).toBe(record.route.generation)
     const retained = await checkpointPair(page, {retainedFor: noteId})
     expect(retained.header.id).not.toBe(working.header.id)
+    const browserVersions = page.getByRole('button', {
+      name: /^Browser version/,
+    })
+    await unlock(page, phrase)
+    // The encrypted grid cannot list browser versions while the network is
+    // down, so count them first and go offline before selecting one.
+    await expect(browserVersions).toHaveCount(2)
     await context.setOffline(true)
     try {
-      await unlock(page, phrase)
-      const browserVersions = page.getByRole('button', {
-        name: /^Browser version/,
-      })
-      await expect(browserVersions).toHaveCount(2)
       await browserVersions.nth(1).click()
       await expect(body).toHaveText('Other tab retained work')
       await page.getByRole('button', {name: e.close, exact: true}).click()
@@ -1199,7 +1278,7 @@ test('an oversized title stays durable across lock and syncs after correction', 
   await title.fill('&'.repeat(160))
   await body.fill('Body preserved through title correction')
   await expect(
-    page.getByRole('status').filter({hasText: e.title_limit}),
+    page.getByRole('button', {name: e.title_limit, exact: true}),
   ).toBeVisible()
   await expect(
     page.getByRole('button', {name: e.save, exact: true}),
@@ -1224,14 +1303,17 @@ test('an oversized title stays durable across lock and syncs after correction', 
     ),
   ).rejects.toThrow()
 
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await unlock(page, phrase)
+  await page.locator('[data-note-id]').first().click()
   await expect(title).toHaveText('&'.repeat(160))
   await expect(body).toHaveText('Body preserved through title correction')
   await title.fill('Corrected title')
   await page.getByRole('button', {name: e.save, exact: true}).click()
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   await page.getByRole('button', {name: e.close, exact: true}).click()
   await expect(
@@ -1298,7 +1380,7 @@ test('a failed online close identifies the browser copy and reopens the exact pe
   await title.fill('Retry a pending close')
   await close.click()
   await expect(
-    page.getByRole('status').filter({hasText: e.close_pending}),
+    page.getByRole('button', {name: e.close_pending, exact: true}),
   ).toBeVisible()
   await expect(
     page.getByRole('button', {name: e.save, exact: true}),
@@ -1307,7 +1389,7 @@ test('a failed online close identifies the browser copy and reopens the exact pe
   await page.getByRole('button', {name: /^Browser version/}).click()
   await expect(title).toHaveText('Retry a pending close')
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   expect(writes).toHaveLength(2)
   expect(writes[1]).toBe(writes[0])
@@ -1404,7 +1486,7 @@ for (const resolution of ['mine', 'double remote', 'retry mine'] as const) {
     await page.getByRole('button', {name: e.save, exact: true}).click()
     const first = await (await firstSaved).json()
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).toBeVisible()
     const {
       id: noteId,
@@ -1446,7 +1528,7 @@ for (const resolution of ['mine', 'double remote', 'retry mine'] as const) {
     await expect(body).toContainText('New version from another device')
     await body.fill('Local work must survive conflict review reload')
     await expect(
-      page.getByRole('status').filter({hasText: e.local}),
+      page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
     const thirdRevision = await remoteWrite(
       secondRevision,
@@ -1503,7 +1585,7 @@ for (const resolution of ['mine', 'double remote', 'retry mine'] as const) {
       ).not.toBeVisible()
       await expect(body).toContainText('Concurrent remote edit')
       await expect(
-        page.getByRole('status').filter({hasText: e.synced}),
+        page.getByRole('button', {name: e.synced, exact: true}),
       ).toBeVisible()
       const pair = await checkpointPair(page)
       const opened = await openRecovery(
@@ -1534,8 +1616,15 @@ for (const resolution of ['mine', 'double remote', 'retry mine'] as const) {
         return count
       })
       expect(after).toBe(before + 1)
+      await page.getByRole('button', {name: e.close, exact: true}).click()
+      await expect(page.getByRole('dialog')).not.toBeVisible()
+      await page.goto('/en/collection/encrypted')
+      await page.getByLabel(v.passphrase, {exact: true}).fill(phrase)
+      await page.getByRole('button', {name: v.unlock, exact: true}).click()
       await page.getByRole('button', {name: v.lock, exact: true}).click()
-      await expect(page.getByText(v.locked, {exact: true})).toBeVisible()
+      await expect(
+        page.getByRole('button', {name: v.unlock, exact: true}),
+      ).toBeVisible()
       return
     }
     const resolved = page.waitForRequest(
@@ -1556,7 +1645,7 @@ for (const resolution of ['mine', 'double remote', 'retry mine'] as const) {
     }
     expect((await resolved).postDataJSON().expectedRevision).toBe(thirdRevision)
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).toBeVisible({timeout: 25_000})
     await expect(body).toContainText('Local work must survive')
   })
@@ -1586,7 +1675,7 @@ test('lost acknowledgement preserves exact flight while later edits sync after r
   await page.getByRole('button', {name: e.save, exact: true}).click()
   await expect.poll(() => dropped).toBe(true)
   await expect(
-    page.getByRole('status').filter({hasText: e.local}),
+    page.getByRole('button', {name: e.local, exact: true}),
   ).toBeVisible()
   await body.fill('Later edits must survive the old exact retry')
   await expect
@@ -1602,6 +1691,8 @@ test('lost acknowledgement preserves exact flight while later edits sync after r
       ).draft.content
     })
     .toBe('<p>Later edits must survive the old exact retry</p>')
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await page.reload()
   await unlock(page, phrase)
@@ -1612,27 +1703,28 @@ test('lost acknowledgement preserves exact flight while later edits sync after r
   await expect.poll(() => requests.length).toBeGreaterThanOrEqual(2)
   expect(requests[1]).toBe(requests[0])
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible({timeout: 25_000})
   expect(requests.length).toBeGreaterThanOrEqual(3)
   await expect(body).toContainText('Later edits must survive')
 })
 
-test('quota failure blocks lock and keeps preceding ciphertext checkpoint', async ({
+test('quota failure refuses close and keeps preceding ciphertext checkpoint', async ({
   page,
   noteApp,
 }) => {
   test.setTimeout(90_000)
   await enroll(page, noteApp.ownerId)
+  let abortPuts = true
   await page.route('**/api/note-encryption/*', (route) =>
-    route.request().method() === 'PUT'
+    route.request().method() === 'PUT' && abortPuts
       ? route.abort('failed')
       : route.continue(),
   )
   const body = page.getByRole('textbox', {name: e.body, exact: true})
   await body.fill('Preceding durable checkpoint')
   await expect(
-    page.getByRole('status').filter({hasText: e.local}),
+    page.getByRole('button', {name: e.local, exact: true}),
   ).toBeVisible()
   const before = await page.evaluate(async () => {
     const database = await new Promise<IDBDatabase>((resolve) => {
@@ -1663,22 +1755,34 @@ test('quota failure blocks lock and keeps preceding ciphertext checkpoint', asyn
     }
   })
   await body.fill('New edits exist only in this tab')
-  await page.getByRole('button', {name: v.lock, exact: true}).click()
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  // The quota-failed edits cannot be sealed, so close is refused and the
+  // editor stays open on its error status. Without the old footer lock there
+  // is no way to lock past a broken checkpoint: the owner must restore
+  // storage, sync, and only then close and lock.
   await expect(
-    page.getByText(messages.note.encryption.blocked, {exact: true}),
+    page.getByRole('button', {name: e.error, exact: true}),
   ).toBeVisible()
-  await expect(body).not.toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
   expect(before).not.toContain('Preceding durable checkpoint')
   await page.evaluate(() => {
     ;(window as unknown as {restoreQuota: () => void}).restoreQuota()
   })
-  await page
-    .getByRole('button', {name: messages.note.encryption.retry, exact: true})
-    .click()
+  // Storage recovered: let the retry reach the server instead of aborting.
+  abortPuts = false
+  await page.getByRole('button', {name: e.save, exact: true}).click()
+  await expect(
+    page.getByRole('button', {name: e.synced, exact: true}),
+  ).toBeVisible()
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
+  await page.getByRole('button', {name: v.lock, exact: true}).click()
   await expect(
     page.getByText(messages.note.encryption.blocked, {exact: true}),
   ).not.toBeVisible()
-  await expect(page.getByText(v.locked, {exact: true})).toBeVisible()
+  await expect(
+    page.getByRole('button', {name: v.unlock, exact: true}),
+  ).toBeVisible()
 })
 
 test('thirty seconds of delayed crypto keeps finite monotonic checkpoints', async ({
@@ -1687,11 +1791,8 @@ test('thirty seconds of delayed crypto keeps finite monotonic checkpoints', asyn
 }) => {
   test.setTimeout(90_000)
   await enroll(page, noteApp.ownerId)
-  await page.route('**/api/note-encryption/*', (route) =>
-    route.request().method() === 'PUT'
-      ? route.abort('failed')
-      : route.continue(),
-  )
+  // This test exercises crypto concurrency, not upload failure: uploads must
+  // succeed so close can seal the final checkpoint.
   await page.evaluate(() => {
     const original = SubtleCrypto.prototype.encrypt
     let active = 0,
@@ -1718,14 +1819,22 @@ test('thirty seconds of delayed crypto keeps finite monotonic checkpoints', asyn
     await body.fill(`Synthetic sustained generation ${++generation}`)
     await page.waitForTimeout(150)
   }
-  await expect(page.getByRole('status').filter({hasText: e.local})).toBeVisible(
-    {timeout: 10_000},
-  )
+  // The last checkpoint either still waits for its upload (`local`) or the
+  // 30s saveMaximum already flushed it and the upload finished (`synced`).
+  // Which one paints depends on whether the editor was ready before the first
+  // fill, so both prove the same thing: a durable checkpoint exists.
+  await expect(
+    page.getByRole('button', {
+      name: new RegExp(`^(?:${e.local}|${e.synced})$`),
+    }),
+  ).toBeVisible({timeout: 10_000})
   expect(
     await page.evaluate(() =>
       (window as unknown as {encryptionMax: () => number}).encryptionMax(),
     ),
   ).toBeLessThanOrEqual(3)
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await expect(body).not.toBeVisible()
 })

@@ -1,8 +1,8 @@
 'use client'
 
-import {Dialog} from '@kaiverse/k/ui'
-import {useTranslations} from 'next-intl'
+import {useSearchParams} from 'next/navigation'
 import {useRouter} from '~/i18n/navigation'
+import {noteReturnPath} from '~/lib/notes/navigation'
 import EncryptedWorkspace from './encrypted-workspace'
 
 export default function EncryptedDetail({
@@ -21,26 +21,22 @@ export default function EncryptedDetail({
   onClose?: () => void
 }) {
   const router = useRouter()
-  const t = useTranslations('note.encryption')
+  const search = useSearchParams()
+  // Keyboard opens from the collection hand off focus through the ?focus
+  // parameter, because the mobile route switch cannot carry component state.
+  const focusOnOpen = search.get('focus') === '1'
   const close =
-    onClose ?? (() => (modal ? router.back() : router.replace('/eton')))
-  const workspace = (
+    onClose ??
+    (modal
+      ? () => router.back()
+      : () => router.replace(noteReturnPath(search.get('from'))))
+  return (
     <EncryptedWorkspace
       ownerId={ownerId}
-      initial={{noteId, readOnly}}
+      initial={{noteId, readOnly, focusOnOpen}}
       creationEnabled={creationEnabled}
       onClose={close}
+      modal={modal}
     />
-  )
-  if (!modal) return workspace
-  return (
-    <Dialog
-      open
-      preventClose
-      aria-label={t('heading')}
-      className="bg-paper-raised text-ink shadow-sheet backdrop:bg-paper/50 m-auto max-h-dvh w-full max-w-3xl overflow-y-auto rounded-lg backdrop:backdrop-blur"
-    >
-      {workspace}
-    </Dialog>
   )
 }

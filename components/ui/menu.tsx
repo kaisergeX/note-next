@@ -41,6 +41,8 @@ type MenuCustomProps = PropsWithChildren<{
   className?: string
   /** Accessible name when the trigger has no visible or screen-reader text. */
   ariaLabel?: string
+  /** Native hover tooltip for the trigger button. */
+  triggerTitle?: string
   itemsClassName?: string
   items?: MenuCustomItem[]
   disabled?: boolean
@@ -54,6 +56,7 @@ const BASE_CLASSES =
 export default function MenuCustom({
   className,
   ariaLabel,
+  triggerTitle,
   itemsClassName = '',
   items = [],
   disabled,
@@ -66,6 +69,7 @@ export default function MenuCustom({
       anchor={anchor}
       trigger={children}
       triggerAriaLabel={ariaLabel}
+      triggerTitle={triggerTitle}
       triggerClassName={className}
       disabled={disabled}
       className={cn(BASE_CLASSES, itemsClassName)}

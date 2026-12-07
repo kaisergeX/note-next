@@ -34,7 +34,7 @@ for (const [locale, messages] of [
     await page.goto(`/${locale}/collection/encrypted`)
     const controls = page.getByRole('region', {name: v.heading, exact: true})
     const button = (name: string) =>
-      controls.getByRole('button', {name, exact: true})
+      page.getByRole('button', {name, exact: true})
     const activate = async (target: Locator) => {
       await tabTo(page, target)
       await page.keyboard.press('Enter')
@@ -75,25 +75,41 @@ for (const [locale, messages] of [
     await expect(button(v.activate)).toBeFocused()
     await activate(button(v.activate))
 
-    const passphrase = controls.getByLabel(v.passphrase, {exact: true})
+    const passphrase = page.getByLabel(v.passphrase, {exact: true})
     await expect(passphrase).toHaveAttribute('type', 'password')
     await enter(passphrase, phrase)
-    await activate(button(v.unlock))
+    await activate(page.getByRole('button', {name: v.unlock, exact: true}))
     await expect(
-      controls.getByRole('status').filter({hasText: v.unlocked}),
+      page.getByRole('button', {name: v.lock, exact: true}),
     ).toBeVisible()
-    await expect(button(v.unlock)).toBeDisabled()
     await expect(
       page.getByRole('button', {name: n.create, exact: true}),
     ).toBeVisible()
-    await activate(button(v.lock))
+    await activate(page.getByRole('button', {name: v.lock, exact: true}))
     await expect(
-      controls.getByRole('status').filter({hasText: v.locked}),
+      page.getByRole('status').filter({hasText: v.locked}),
     ).toBeVisible()
 
-    const replacement = controls.getByLabel(v.replacementConfirmation, {
+    // Unlock again, then open the credentials dialog from the collection header.
+    await enter(passphrase, phrase)
+    await activate(page.getByRole('button', {name: v.unlock, exact: true}))
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
+    const credentialTrigger = button(v.credentialSettings)
+    await tabTo(page, credentialTrigger)
+    await page.keyboard.press('Enter')
+    const credentialDialog = page.getByRole('dialog', {
+      name: v.credentialSettings,
       exact: true,
     })
+    await expect(credentialDialog).toBeVisible()
+
+    const replacement = page.getByLabel(v.replacementConfirmation, {
+      exact: true,
+    })
+    await tabTo(page, passphrase)
+    await expect(passphrase).toBeFocused()
     await enter(passphrase, phrase)
     await activate(button(v.replacePassphrase))
     await expect(replacement).toBeFocused()
@@ -103,26 +119,50 @@ for (const [locale, messages] of [
     await enter(passphrase, phrase)
     await activate(button(v.replacePassphrase))
     await expect(replacement).toBeFocused()
-    const newPhrase = await controls.locator('p.font-mono').first().innerText()
+    const newPhrase = await page.locator('p.font-mono').first().innerText()
     await enter(replacement, newPhrase)
+
+    let releasePatch!: () => void
+    const patchRelease = new Promise<void>((resolve) => {
+      releasePatch = resolve
+    })
+    let patchStarted!: () => void
+    const patchStartedPromise = new Promise<void>((resolve) => {
+      patchStarted = resolve
+    })
+    await page.route('**/api/note-vault', async (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue()
+      patchStarted()
+      await patchRelease
+      await route.continue()
+    })
     await activate(button(v.confirmReplacement))
+    await patchStartedPromise
+    await expect(credentialDialog).toHaveAttribute('aria-busy', 'true')
+    await page.keyboard.press('Escape')
+    await expect(credentialDialog).toBeVisible()
+    releasePatch()
+    await page.unroute('**/api/note-vault')
     await expect(
-      controls.getByRole('status').filter({hasText: v.replacementChanged}),
+      page.getByRole('status').filter({hasText: v.replacementChanged}),
     ).toBeVisible()
     await expect(passphrase).toBeFocused()
     await expect(passphrase).toBeEmpty()
+    await page.keyboard.press('Escape')
+    await expect(credentialDialog).toBeHidden()
+    await expect(credentialTrigger).toBeFocused()
 
     // A reload removes in-memory keys; recovery must work without the phrase.
     await page.reload()
-    await activate(button(v.useRecovery))
-    const unlockRecoveryEntry = controls.getByLabel(v.recoveryKey, {
+    await activate(page.getByRole('button', {name: v.useRecovery, exact: true}))
+    const unlockRecoveryEntry = page.getByLabel(v.recoveryKey, {
       exact: true,
     })
     await expect(unlockRecoveryEntry).toHaveAttribute('type', 'password')
     await enter(unlockRecoveryEntry, recovery)
-    await activate(button(v.unlock))
+    await activate(page.getByRole('button', {name: v.unlock, exact: true}))
     await expect(
-      controls.getByRole('status').filter({hasText: v.unlocked}),
+      page.getByRole('button', {name: v.lock, exact: true}),
     ).toBeVisible()
     await activate(page.getByRole('button', {name: n.create, exact: true}))
     const encryptedWrites = '**/api/note-encryption/*'
@@ -139,7 +179,7 @@ for (const [locale, messages] of [
       'Synthetic keyboard recovery note',
     )
     await expect(
-      page.getByRole('status').filter({hasText: e.unauthenticated}),
+      page.getByRole('button', {name: e.unauthenticated, exact: true}),
     ).toBeVisible()
     await tabTo(page, page.getByRole('link', {name: e.signIn, exact: true}))
     await page.unroute(encryptedWrites)
@@ -147,11 +187,13 @@ for (const [locale, messages] of [
       page.getByRole('button', {name: e.resumeAfterSignIn, exact: true}),
     )
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).toBeVisible()
-    await activate(button(v.lock))
+    // The dialog has no lock action; close it before locking the vault.
+    await activate(page.getByRole('button', {name: e.close, exact: true}))
+    await activate(page.getByRole('button', {name: v.lock, exact: true}))
     await expect(
-      controls.getByRole('status').filter({hasText: v.locked}),
+      page.getByRole('status').filter({hasText: v.locked}),
     ).toBeVisible()
   })
 }

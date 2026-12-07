@@ -1,7 +1,16 @@
 'use client'
 
-import {useEffect, useId, useRef, useState} from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import {useTranslations} from 'next-intl'
+import {Dialog} from '@kaiverse/k/ui'
 import {
   IconCheck,
   IconCopy,
@@ -13,6 +22,7 @@ import {
   IconPassword,
   IconRefresh,
   IconShieldCheck,
+  IconX,
 } from '@tabler/icons-react'
 import {cn} from 'cn'
 import Button, {buttonClass} from '~/components/ui/button'
@@ -71,23 +81,42 @@ const replacementSchema = z.strictObject({
   submitted: z.boolean(),
 })
 
-export function VaultControls({
-  ownerId,
-  vault,
-  enrollmentEnabled,
-  onRefresh,
-  onActivated,
-  focusRequest = 0,
-}: {
+export type VaultControlsHandle = {
+  openCredentials(): void
+}
+
+type VaultControlsProps = {
   ownerId: string
   vault: ConfirmedVault | null
   enrollmentEnabled: boolean
+  /** Show credential settings once the vault is unlocked. */
+  details?: boolean
+  /** Drop the surrounding card when the controls sit inside a dialog. */
+  bare?: boolean
   onRefresh: (requireOnline?: boolean) => Promise<ConfirmedVault | null>
   onActivated?: () => void
   /** Increment to move focus to the unlock controls after a locked note. */
   focusRequest?: number
-}) {
+}
+
+export const VaultControls = forwardRef<
+  VaultControlsHandle,
+  VaultControlsProps
+>(function VaultControls(
+  {
+    ownerId,
+    vault,
+    enrollmentEnabled,
+    details = true,
+    bare = false,
+    onRefresh,
+    onActivated,
+    focusRequest = 0,
+  },
+  ref,
+) {
   const t = useTranslations('note.vault')
+  const tEditor = useTranslations('note.encryptedEditor')
   const [candidate, setCandidate] = useState<VaultCandidate | null>(null)
   // SSR-safe: both server and first client render assume no passkey support;
   // the probe below upgrades capable devices right after hydration.
@@ -104,6 +133,7 @@ export function VaultControls({
     [error, setError] = useState(''),
     [message, setMessage] = useState('')
   const [atVerify, setAtVerify] = useState(false)
+  const [credentialsOpen, setCredentialsOpen] = useState(false)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   )
@@ -141,8 +171,37 @@ export function VaultControls({
   const unlockButton = useRef<HTMLButtonElement>(null)
   const methodButton = useRef<HTMLButtonElement>(null)
   const setupHeading = useRef<HTMLHeadingElement>(null)
+  const credentialsDialog = useRef<HTMLDialogElement>(null)
+  const credentialsOpener = useRef<Element | null>(null)
+  const credentialsHeadingId = useId()
   const previousStage = useRef<SetupStage | undefined>(undefined)
   const storageKey = `eton-provisional-vault:${ownerId}`
+  useImperativeHandle(
+    ref,
+    () => ({
+      openCredentials() {
+        if (active && details && !busy) setCredentialsOpen(true)
+      },
+    }),
+    [active, busy, details],
+  )
+  useLayoutEffect(() => {
+    if (credentialsOpen) credentialsOpener.current = document.activeElement
+  }, [active, credentialsOpen])
+  useEffect(() => {
+    if (!credentialsOpen || !active) return
+    const target = credentialsDialog.current?.querySelector<HTMLElement>(
+      'input:not(:disabled), button:not(:disabled)',
+    )
+    target?.focus()
+  }, [active, credentialsOpen])
+  useEffect(() => {
+    if (!active) setCredentialsOpen(false)
+  }, [active])
+  useLayoutEffect(() => {
+    const dialog = credentialsDialog.current
+    return () => dialog?.close()
+  }, [])
   function save(next: VaultCandidate) {
     sessionStorage.setItem(storageKey, JSON.stringify(next))
     setCandidate(next)
@@ -1203,35 +1262,13 @@ export function VaultControls({
     )
   }
   const purpose = vault.primaryWrapper.purpose
+  const unlockMethod = purpose === 'passkey' ? 'passkey' : 'passphrase'
   const replacementOpen =
     vault.authorizationVersion === 1 &&
     authorizationSchema.safeParse(vault.authorization).success
-  const unlockPanel = !active ? (
-    <section
-      aria-label={t('unlockHeading')}
-      className="border-hairline bg-paper-raised space-y-4 rounded-lg border p-4"
-    >
-      <p className="text-ink-muted text-sm">{t('lockedHint')}</p>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          ref={methodButton}
-          variant="secondary"
-          disabled={busy || Boolean(replacementDraft)}
-          onClick={() => {
-            setRecovery(!recovery)
-            setReveal(false)
-            setEntry('')
-          }}
-        >
-          {t(
-            recovery
-              ? purpose === 'passkey'
-                ? 'usePasskey'
-                : 'usePassphrase'
-              : 'useRecovery',
-          )}
-        </Button>
-      </div>
+  const unlockForm = (
+    <section aria-label={t('unlockHeading')} className="w-full space-y-4">
+      {!bare && <h2 className="font-serif text-lg">{t('unlockHeading')}</h2>}
       {!replacementDraft && (recovery || purpose !== 'passkey') ? (
         <div className="space-y-2">
           <span className="block">
@@ -1266,7 +1303,7 @@ export function VaultControls({
           </div>
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           ref={unlockButton}
           loading={busy}
@@ -1277,10 +1314,52 @@ export function VaultControls({
             (!entry && (recovery || purpose !== 'passkey'))
           }
         >
+          {busy ? null : recovery ? (
+            <IconKey size={18} aria-hidden />
+          ) : purpose === 'passkey' ? (
+            <IconFingerprint size={18} aria-hidden />
+          ) : (
+            <IconPassword size={18} aria-hidden />
+          )}
           {t('unlock')}
+        </Button>
+        <Button
+          ref={methodButton}
+          variant="ghost"
+          disabled={busy || Boolean(replacementDraft)}
+          onClick={() => {
+            setRecovery(!recovery)
+            setReveal(false)
+            setEntry('')
+          }}
+        >
+          {t(
+            recovery
+              ? purpose === 'passkey'
+                ? 'usePasskey'
+                : 'usePassphrase'
+              : 'useRecovery',
+          )}
         </Button>
       </div>
     </section>
+  )
+  const unlockPanel = !active ? (
+    bare ? (
+      <div className="mx-auto flex w-full max-w-sm flex-col gap-4">
+        <div className="mx-auto w-full max-w-40 [&>div]:md:!min-h-0">
+          <SetupScene stage="verify" method={unlockMethod} />
+        </div>
+        {unlockForm}
+      </div>
+    ) : (
+      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 md:grid-cols-2">
+        <div className="[&>div]:md:!order-none [&>div]:md:!col-start-auto [&>div]:md:!row-span-1 [&>div]:md:!row-start-auto [&>div]:md:!min-h-0">
+          <SetupScene stage="verify" method={unlockMethod} />
+        </div>
+        <div className="mx-auto w-full max-w-md">{unlockForm}</div>
+      </div>
+    )
   ) : null
   const pendingBlock = signedReplacement ? (
     <div className="space-y-2">
@@ -1397,82 +1476,139 @@ export function VaultControls({
         </Button>
       </div>
     </div>
-  ) : (
-    <details className="border-hairline rounded-lg border p-4">
-      <summary className="min-h-10 cursor-pointer content-center text-sm">
-        {t('credentialSettings')}
-      </summary>
-      <div className="space-y-4 pt-3">
-        <p className="text-ink-muted text-sm">{t('disclosure')}</p>
-        {replacementOpen && !signedReplacement ? (
-          <div className="space-y-3">
-            <p className="text-ink-muted text-sm">{t('replacementHelp')}</p>
-            {active && purpose !== 'passkey' ? (
-              <div className="space-y-2">
-                <span className="block">{t('passphrase')}</span>
-                <div className={secretFieldClass}>
-                  <Input
-                    ref={credentialEntry}
-                    autoComplete="off"
-                    type={reveal ? 'text' : 'password'}
-                    value={entry}
-                    onChange={(event) => setEntry(event.target.value)}
-                    aria-label={t('passphrase')}
-                    className={cn('pr-11', secretInputClass)}
-                  />
+  ) : null
+  const credentialContent =
+    details && active ? (
+      <div className="space-y-4 text-sm">
+        {pendingBlock}
+        {draftBlock}
+        {!replacementDraft ? (
+          <div className="space-y-4">
+            <p className="text-ink-muted text-sm">{t('disclosure')}</p>
+            {replacementOpen && !signedReplacement ? (
+              <div className="space-y-3">
+                <p className="text-ink-muted text-sm">{t('replacementHelp')}</p>
+                {purpose !== 'passkey' ? (
+                  <div className="space-y-2">
+                    <span className="block">{t('passphrase')}</span>
+                    <div className={secretFieldClass}>
+                      <Input
+                        ref={credentialEntry}
+                        autoComplete="off"
+                        type={reveal ? 'text' : 'password'}
+                        value={entry}
+                        onChange={(event) => setEntry(event.target.value)}
+                        aria-label={t('passphrase')}
+                        className={cn('pr-11', secretInputClass)}
+                      />
+                      <Button
+                        variant="ghost"
+                        iconOnly
+                        size="sm"
+                        pressMotion={false}
+                        aria-label={t(reveal ? 'hide' : 'reveal')}
+                        title={t(reveal ? 'hide' : 'reveal')}
+                        className="absolute top-1/2 right-1 -translate-y-1/2"
+                        onClick={() => setReveal(!reveal)}
+                      >
+                        {reveal ? (
+                          <IconEyeOff size={18} aria-hidden />
+                        ) : (
+                          <IconEye size={18} aria-hidden />
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap gap-2">
                   <Button
-                    variant="ghost"
-                    iconOnly
-                    size="sm"
-                    pressMotion={false}
-                    aria-label={t(reveal ? 'hide' : 'reveal')}
-                    title={t(reveal ? 'hide' : 'reveal')}
-                    className="absolute top-1/2 right-1 -translate-y-1/2"
-                    onClick={() => setReveal(!reveal)}
+                    ref={replacePassphraseButton}
+                    variant="secondary"
+                    loading={busy}
+                    disabled={!entry && (recovery || purpose !== 'passkey')}
+                    onClick={() => void beginReplacement('passphrase')}
                   >
-                    {reveal ? (
-                      <IconEyeOff size={18} aria-hidden />
-                    ) : (
-                      <IconEye size={18} aria-hidden />
-                    )}
+                    {t('replacePassphrase')}
+                  </Button>
+                  <Button
+                    ref={replacePasskeyButton}
+                    variant="secondary"
+                    loading={busy}
+                    disabled={!entry && (recovery || purpose !== 'passkey')}
+                    onClick={() => void beginReplacement('passkey')}
+                  >
+                    {t('replacePasskey')}
                   </Button>
                 </div>
               </div>
-            ) : null}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                ref={replacePassphraseButton}
-                variant="secondary"
-                loading={busy}
-                disabled={!entry && (recovery || purpose !== 'passkey')}
-                onClick={() => void beginReplacement('passphrase')}
-              >
-                {t('replacePassphrase')}
-              </Button>
-              <Button
-                ref={replacePasskeyButton}
-                variant="secondary"
-                loading={busy}
-                disabled={!entry && (recovery || purpose !== 'passkey')}
-                onClick={() => void beginReplacement('passkey')}
-              >
-                {t('replacePasskey')}
-              </Button>
-            </div>
+            ) : (
+              <p className="text-ink-muted text-sm">{t('replacementClosed')}</p>
+            )}
           </div>
-        ) : (
-          <p className="text-ink-muted text-sm">{t('replacementClosed')}</p>
-        )}
+        ) : null}
       </div>
-    </details>
-  )
+    ) : null
+  const credentialDialog = details ? (
+    <Dialog
+      ref={credentialsDialog}
+      open={credentialsOpen && active}
+      preventClose
+      aria-busy={busy}
+      aria-labelledby={credentialsHeadingId}
+      onKeyDownCapture={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('dialog') !== event.currentTarget
+        )
+          return
+        if (event.key !== 'Escape') return
+        if (event.currentTarget.querySelector(':popover-open')) return
+        event.preventDefault()
+        if (!busy) setCredentialsOpen(false)
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy)
+          setCredentialsOpen(false)
+      }}
+      onClose={() => {
+        const previous = credentialsOpener.current
+        if (
+          previous instanceof HTMLElement &&
+          previous.isConnected &&
+          !previous.matches(':disabled')
+        )
+          previous.focus()
+        else document.getElementById('encrypted-collection-heading')?.focus()
+      }}
+      className="bg-paper-raised text-ink border-hairline shadow-sheet backdrop:bg-paper/50 m-auto max-h-full w-full max-w-md overflow-y-auto rounded-lg border p-5 backdrop:backdrop-blur max-sm:mx-3 max-sm:w-auto"
+    >
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 id={credentialsHeadingId} className="font-serif text-lg">
+            {t('credentialSettings')}
+          </h2>
+          <Button
+            variant="ghost"
+            iconOnly
+            size="md"
+            aria-label={tEditor('close')}
+            title={tEditor('close')}
+            disabled={busy}
+            onClick={() => setCredentialsOpen(false)}
+          >
+            <IconX size={18} aria-hidden />
+          </Button>
+        </div>
+        {credentialContent}
+      </div>
+    </Dialog>
+  ) : null
   return (
     <>
       {unlockPanel}
-      {pendingBlock}
-      {draftBlock}
       {messages}
+      {credentialDialog}
     </>
   )
-}
+})
 export default VaultControls

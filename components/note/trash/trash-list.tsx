@@ -5,9 +5,11 @@ import {useTranslations} from 'next-intl'
 import {useRouter} from '~/i18n/navigation'
 import Button from '~/components/ui/button'
 import NoteCard, {
+  noteCardTriggerClass,
   NoteCardEmpty,
   NoteCardFooter,
   NoteCardSummary,
+  NoteEmptyState,
 } from '~/components/note/note-card'
 import type {TrashItem} from '~/lib/notes/text'
 import TrashActions from './trash-actions'
@@ -63,7 +65,7 @@ export default function TrashList({
                 <Button
                   variant="ghost"
                   pressMotion={false}
-                  className="block h-auto w-full flex-1 p-4 text-left font-normal whitespace-normal"
+                  className={noteCardTriggerClass}
                   aria-label={t('previewNamed', {
                     title: item.isEncrypted
                       ? tNote('encryption.lockedNote')
@@ -118,10 +120,7 @@ export default function TrashList({
           ))}
         </ul>
       ) : (
-        <section className="bg-dotgrid border-hairline rounded-xl border px-4 py-16 text-center">
-          <h2 className="font-serif text-xl">{t('emptyTitle')}</h2>
-          <p className="text-ink-muted mt-2 text-sm">{t('emptyBody')}</p>
-        </section>
+        <NoteEmptyState title={t('emptyTitle')} body={t('emptyBody')} />
       )}
       {selected?.item.isEncrypted
         ? previewOpen && (

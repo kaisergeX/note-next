@@ -7,8 +7,17 @@ async function unlock(page: Page, phrase: string, messages = en.note) {
   const {vault} = messages
   await page.getByLabel(vault.passphrase, {exact: true}).fill(phrase)
   await page.getByRole('button', {name: vault.unlock, exact: true}).click()
+  // The collection keeps the lock control; an opened note shows the editor.
   await expect(
-    page.getByRole('button', {name: vault.lock, exact: true}),
+    page
+      .getByRole('button', {name: vault.lock, exact: true})
+      .or(
+        page.getByRole('textbox', {
+          name: messages.encryptedEditor.body,
+          exact: true,
+        }),
+      )
+      .first(),
   ).toBeVisible()
 }
 
@@ -61,7 +70,7 @@ async function saveNote(page: Page, text: string, messages = en.note) {
   await page.getByRole('button', {name: editor.save, exact: true}).click()
   const noteId = new URL((await sent).url()).pathname.split('/').at(-1)!
   await expect(
-    page.getByRole('status').filter({hasText: editor.synced}),
+    page.getByRole('button', {name: editor.synced, exact: true}),
   ).toBeVisible()
   await page.getByRole('button', {name: editor.close, exact: true}).click()
   return noteId
@@ -114,9 +123,12 @@ for (const creationEnabled of [true, false]) {
         if (route.request().method() !== 'PUT') return route.continue()
         await route.fulfill({status: 400, json: {status: 'invalid_input'}})
       })
-      await page
-        .getByRole('textbox', {name: editor.body, exact: true})
-        .fill('Refused synthetic edit')
+      // fill throws instantly on a present-but-still-loading Tiptap surface,
+      // so match the editable surface only and let the locator wait for it.
+      const bodyBox = page.locator(
+        `div[role="textbox"][aria-label="${editor.body}"][contenteditable="true"]`,
+      )
+      await bodyBox.fill('Refused synthetic edit')
       await page.getByRole('button', {name: editor.save, exact: true}).click()
       await expect(
         page.getByRole('heading', {name: editor.recoverHeading, exact: true}),
@@ -160,7 +172,11 @@ test('mobile synced title wraps, keyboard open focuses the editor, and browser c
   expect(await horizontalOverflow()).toBeLessThanOrEqual(0)
   expect((await note.boundingBox())!.height).toBeGreaterThan(40)
   await note.press('Enter')
-  const body = page.getByRole('textbox', {name: editor.body, exact: true})
+  // fill throws instantly on a present-but-still-loading Tiptap surface, so
+  // match the editable surface only and let the locator wait for it.
+  const body = page.locator(
+    `div[role="textbox"][aria-label="${editor.body}"][contenteditable="true"]`,
+  )
   const title = page.getByRole('textbox', {name: editor.title, exact: true})
   await expect(title).toBeFocused()
   await expect(
@@ -172,7 +188,10 @@ test('mobile synced title wraps, keyboard open focuses the editor, and browser c
   await page.evaluate(() => window.scrollTo({top: 0, behavior: 'instant'}))
   await expect(title).toBeInViewport()
   await expect(body).toBeInViewport()
-  expect(await horizontalOverflow()).toBeLessThanOrEqual(0)
+  // The full-page editor settles one frame after mount; allow it to settle.
+  await expect(async () => {
+    expect(await horizontalOverflow()).toBeLessThanOrEqual(0)
+  }).toPass({timeout: 10_000})
 
   const timestamp = '2026-11-19T03:45:00.000Z'
   await page.clock.setFixedTime(new Date(timestamp))
@@ -180,6 +199,7 @@ test('mobile synced title wraps, keyboard open focuses the editor, and browser c
     if (route.request().method() !== 'PUT') return route.continue()
     await route.fulfill({status: 400, json: {status: 'invalid_input'}})
   })
+  await expect(body).toBeEditable()
   await body.fill('Synthetic browser copy')
   await page.getByRole('button', {name: editor.save, exact: true}).click()
   await expect(

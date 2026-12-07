@@ -24,6 +24,7 @@ type NoteProps = {
   data: Pick<Note, 'id' | 'title' | 'content' | 'theme'> & {
     isEncrypted?: boolean
   }
+  encrypted?: boolean
   snippet?: string
   href?: string
   status?: ReactNode
@@ -36,6 +37,7 @@ type NoteProps = {
 
 export default function NoteTiny({
   data,
+  encrypted,
   href,
   status,
   notice,
@@ -124,19 +126,28 @@ export default function NoteTiny({
             <IconLock size={16} aria-hidden />
             {t('encryption.lockedNote')}
           </p>
-        ) : meaningfulContent(data) || Boolean(snippet) ? (
-          <NoteCardSummary
-            title={title}
-            content={
-              data.isEncrypted
-                ? null
-                : (content?.slice(0, NOTE_PREVIEW_LENGTH) ?? null)
-            }
-            bodyText={data.isEncrypted ? '' : snippet}
-            theme={theme}
-          />
         ) : (
-          <NoteCardEmpty label={t('emptyNote')} />
+          <div className={encrypted ? 'flex items-start gap-2' : undefined}>
+            <div className={encrypted ? 'min-w-0 flex-1' : undefined}>
+              {meaningfulContent(data) || Boolean(snippet) ? (
+                <NoteCardSummary
+                  title={title}
+                  content={content?.slice(0, NOTE_PREVIEW_LENGTH) ?? null}
+                  bodyText={snippet}
+                  theme={theme}
+                />
+              ) : (
+                <NoteCardEmpty label={t('emptyNote')} />
+              )}
+            </div>
+            {encrypted && (
+              <IconLock
+                size={14}
+                aria-hidden
+                className="text-ink-muted mt-1 shrink-0"
+              />
+            )}
+          </div>
         )}
       </Link>
 
@@ -173,6 +184,7 @@ export default function NoteTiny({
             : !localOnly && (
                 <MenuCustom
                   ariaLabel={t('accessibility.moreActions')}
+                  triggerTitle={t('accessibility.moreActions')}
                   className={buttonClass({
                     variant: 'ghost',
                     size: 'sm',

@@ -2,11 +2,26 @@
 
 import {useEffect, useRef, useState} from 'react'
 import {useTranslations} from 'next-intl'
-import NoteEditor, {useNoteEditor} from '../note-editor'
-import {NOTE_TITLE_MAX_LENGTH} from '~/db/schema/notes'
+import {
+  IconAlertTriangle,
+  IconArrowLeft,
+  IconCircleX,
+  IconCloud,
+  IconCloudCheck,
+  IconCloudUp,
+  IconLoader2,
+  IconMaximize,
+} from '@tabler/icons-react'
+import {cn} from 'cn'
+import PopoverBase from '~/components/ui/popover'
+import {useNoteEditor} from '../note-editor'
+import NoteWriting from '../note-writing'
+import {NoteThemePicker} from '../note-theme-picker'
+import {NOTE_TITLE_MAX_LENGTH, type NoteTheme} from '~/db/schema/notes'
 import Button, {buttonClass} from '~/components/ui/button'
 import {Link} from '~/i18n/navigation'
 import {sanitizeNoteHtml} from '~/lib/notes/html'
+import {meaningfulContent} from '~/lib/notes/sync'
 import {openNote, sealNote} from '~/lib/notes/encryption/crypto'
 import {MAX_ENCRYPTED_TITLE_LENGTH} from '~/lib/notes/encryption/protocol'
 import RefusedRecovery from './refused-recovery'
@@ -22,6 +37,7 @@ import {
   findEncryptedWorkingRecovery,
   getEncryptedRecoveryHeader,
   openEncryptedRecovery,
+  clearEncryptedRecovery,
   putEncryptedRecovery,
 } from '~/lib/notes/encryption/storage'
 import {
@@ -58,7 +74,7 @@ type PersistenceStatus =
 type SaveProgress =
   'saved' | 'changed' | 'retryable' | 'needsAttention' | undefined
 type Actions = {
-  edit: (field: 'title' | 'content', value: string) => void
+  edit: (field: 'title' | 'content' | 'theme', value: string) => void
   flush: () => Promise<void>
   close: () => Promise<boolean>
   save: () => Promise<SaveProgress>
@@ -66,6 +82,16 @@ type Actions = {
   retry: () => Promise<void>
   resolve: (mine: boolean) => Promise<void>
   recover: (target: EncryptedRemote | null) => Promise<void>
+}
+
+/** An empty new draft has no note yet; syncing it would create an empty note. */
+function emptyNewDraft(record: RecoveryPayload | null) {
+  return Boolean(
+    record &&
+    !record.route.noteId &&
+    !record.flight &&
+    !meaningfulContent(record.draft),
+  )
 }
 
 export default function EncryptedEditor({
@@ -79,6 +105,9 @@ export default function EncryptedEditor({
   focusOnOpen = false,
   creationEnabled = false,
   onRecover,
+  dialog = false,
+  onThemeChange,
+  onCloseReady,
 }: {
   ownerId: string
   vaultId: string
@@ -94,8 +123,12 @@ export default function EncryptedEditor({
     recordId: string
     creating: boolean
   }) => void
+  dialog?: boolean
+  onThemeChange?: (theme: NoteTheme | null) => void
+  onCloseReady?: (close: () => void) => void
 }) {
   const t = useTranslations('note.encryptedEditor')
+  const tNote = useTranslations('note')
   const [content, setContent] = useState({
     title: null as string | null,
     content: null as string | null,
@@ -104,6 +137,8 @@ export default function EncryptedEditor({
   const [ready, setReady] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState<PersistenceStatus>('loading')
+  const [canManualSave, setCanManualSave] = useState(false)
+  const [canMaximize, setCanMaximize] = useState(false)
   const [refused, setRefused] = useState(false)
   const [recoveryPending, setRecoveryPending] = useState(false)
   const [resolutionPending, setResolutionPending] = useState(false)
@@ -112,28 +147,36 @@ export default function EncryptedEditor({
     title: string | null
     content: string | null
   } | null>(null)
+  const [theme, setTheme] = useState<NoteTheme | null>(null)
   const actions = useRef<Actions | null>(null)
+  const [field, setField] = useState<'title' | 'body'>('body')
+  const editorReadOnly =
+    readOnly || Boolean(conflict) || recoveryPending || closePending
   const title = useNoteEditor({
     initialValue: content.title,
     onChange: (v) => actions.current?.edit('title', v),
-    onFocus: () => {},
-    placeholder: t('title'),
+    onFocus: () => setField('title'),
+    placeholder: tNote('editor.title'),
     limitCharacter: NOTE_TITLE_MAX_LENGTH,
     autofocus: focusOnOpen ? 'start' : false,
     ariaLabel: t('title'),
     editorVersion: version,
     pending: !ready,
-    readOnly: readOnly || Boolean(conflict) || recoveryPending || closePending,
+    readOnly: editorReadOnly,
+    theme,
+    editorClassName: 'text-lg font-semibold wrap-anywhere sm:text-xl',
   })
   const body = useNoteEditor({
     initialValue: content.content,
     onChange: (v) => actions.current?.edit('content', v),
-    onFocus: () => {},
-    placeholder: t('body'),
+    onFocus: () => setField('body'),
+    placeholder: tNote('editor.body'),
     ariaLabel: t('body'),
     editorVersion: version,
     pending: !ready,
-    readOnly: readOnly || Boolean(conflict) || recoveryPending || closePending,
+    readOnly: editorReadOnly,
+    theme,
+    editorClassName: 'h-full min-h-64',
   })
 
   useEffect(() => {
@@ -146,6 +189,7 @@ export default function EncryptedEditor({
       recovering = false,
       durable = -1,
       preserved = -1,
+      announced = false,
       lastAttempt = 0
     let pendingSave: Promise<SaveProgress> | undefined
     let retainedId: string | undefined
@@ -164,10 +208,21 @@ export default function EncryptedEditor({
       mounted &&
       currentVaultEpoch() === epoch &&
       getVaultRoot(ownerId, vaultId) === root
+    // The list behind the dialog refreshes on this event. Announce whenever
+    // this editor has a real browser copy to show, including after a close
+    // that did not upload, but never when nothing was persisted.
+    const announceLocal = () => {
+      if (announced || (durable < 0 && preserved < 0)) return
+      if (!record || emptyNewDraft(record)) return
+      announced = true
+      window.dispatchEvent(new Event('encrypted-notes-changed'))
+    }
     const report = (next: PersistenceStatus) => {
       if (valid()) {
         setStatus(next)
         setRefused(Boolean(record?.refusal) && !retainedId)
+        setCanManualSave(Boolean(record && !emptyNewDraft(record)))
+        setCanMaximize(Boolean(record?.route.noteId))
       }
     }
     const titleTooLong = () =>
@@ -186,6 +241,9 @@ export default function EncryptedEditor({
               ? 'synced'
               : 'local')
     const checkpoint = async () => {
+      // An empty new draft has no note to checkpoint. Persisting one would
+      // leave a phantom browser copy after the editor closes.
+      if (emptyNewDraft(record)) return
       if (!record || record.route.generation <= Math.max(durable, preserved))
         return
       const snapshot = structuredClone(record)
@@ -250,8 +308,21 @@ export default function EncryptedEditor({
       clearTimeout(maximum)
       maximum = undefined!
       await seals.enqueue(noteId, checkpoint)
-      if (record && Math.max(durable, preserved) < record.route.generation)
+      if (
+        record &&
+        !emptyNewDraft(record) &&
+        Math.max(durable, preserved) < record.route.generation
+      )
         throw new Error('Latest edits are not saved')
+    }
+    const discardEmptyDraft = async () => {
+      if (!record || !emptyNewDraft(record)) return
+      const header = await getEncryptedRecoveryHeader(
+        ownerId,
+        record.route.recordId,
+      ).catch(() => undefined)
+      if (header)
+        await clearEncryptedRecovery(ownerId, header.id, header.generation)
     }
     const unregister = registerVaultCheckpoint(ownerId, flush)
     const display = () => {
@@ -263,6 +334,8 @@ export default function EncryptedEditor({
       setVersion((v) => v + 1)
       setReady(true)
       setConflict(record.conflict)
+      setTheme((record.draft.theme as NoteTheme) ?? null)
+      onThemeChange?.((record.draft.theme as NoteTheme) ?? null)
     }
     const performSave = async (): Promise<SaveProgress> => {
       if (
@@ -277,7 +350,8 @@ export default function EncryptedEditor({
         needsReconciliation ||
         !navigator.onLine ||
         (!record.flight && titleTooLong()) ||
-        !hasPendingEncryptedEdits(record)
+        !hasPendingEncryptedEdits(record) ||
+        emptyNewDraft(record)
       )
         return
       clearTimeout(saveIdle)
@@ -387,6 +461,12 @@ export default function EncryptedEditor({
         pendingSave = undefined
       }))
     const scheduleSave = () => {
+      if (emptyNewDraft(record)) {
+        clearTimeout(saveIdle)
+        clearTimeout(saveMaximum)
+        saveMaximum = undefined!
+        return
+      }
       if (
         readOnly ||
         closing ||
@@ -419,11 +499,16 @@ export default function EncryptedEditor({
         setClosePending(true)
         try {
           await flush()
+          if (record && emptyNewDraft(record)) {
+            await discardEmptyDraft()
+            return valid()
+          }
           if (
             record &&
             record.route.generation > 0 &&
             !inspectingRetained &&
-            !canClosePending
+            !canClosePending &&
+            !emptyNewDraft(record)
           ) {
             let result = await save()
             // A prior flight may cover older input. A seal can also yield to
@@ -445,6 +530,7 @@ export default function EncryptedEditor({
             setClosePending(false)
             if (record && hasPendingEncryptedEdits(record)) scheduleSave()
           }
+          announceLocal()
         }
       },
       save() {
@@ -525,7 +611,14 @@ export default function EncryptedEditor({
           return
         inspectingRetained = false
         canClosePending = false
-        record.draft[field] = value || null
+        if (field === 'theme') {
+          record.draft.theme = (value || null) as NoteTheme | null
+          setTheme(record.draft.theme)
+          onThemeChange?.(record.draft.theme)
+        } else {
+          record.draft[field] = value || null
+        }
+        setCanManualSave(!emptyNewDraft(record))
         record.route.generation++
         report('unsaved')
         clearTimeout(idle)
@@ -604,6 +697,9 @@ export default function EncryptedEditor({
             header.recordId !== header.id
           )
             throw new Error('Recovery selection mismatch')
+          // A cancelled run (Strict Mode remount, note switch) must not read and
+          // decrypt the payload again.
+          if (!valid()) return
           const openedRecord = await openEncryptedRecovery(
             root,
             ownerId,
@@ -737,7 +833,8 @@ export default function EncryptedEditor({
         if (
           header &&
           header.status !== 'retained' &&
-          hasPendingEncryptedEdits(record)
+          hasPendingEncryptedEdits(record) &&
+          !emptyNewDraft(record)
         ) {
           if (record.flight) void save()
           else scheduleSave()
@@ -763,8 +860,12 @@ export default function EncryptedEditor({
       // Keep the finalizer registered until the last dirty snapshot is durable.
       // A failed navigation checkpoint still participates in blocked locking.
       void flush()
-        .then(unregister)
+        .then(async () => {
+          await discardEmptyDraft()
+          unregister()
+        })
         .catch(() => {})
+        .finally(() => announceLocal())
       clearTimeout(idle)
       clearTimeout(maximum)
       clearTimeout(saveIdle)
@@ -781,100 +882,92 @@ export default function EncryptedEditor({
     attempt,
     creationEnabled,
     onRecover,
+    onThemeChange,
   ])
 
+  const closeFlow = () => {
+    if (closePending || recoveryPending || resolutionPending) return
+    void actions.current
+      ?.close()
+      .then((closed) => {
+        if (closed) onClose?.()
+      })
+      .catch(() => setStatus('error'))
+  }
+  useEffect(() => {
+    onCloseReady?.(closeFlow)
+  })
+  const saveDisabled =
+    !ready ||
+    closePending ||
+    refused ||
+    Boolean(conflict) ||
+    [
+      'unavailable',
+      'disabled',
+      'invalid_input',
+      'reload_required',
+      'review_required',
+      'superseded',
+      'title_limit',
+      'unauthenticated',
+      // No record exists, so a save would silently do nothing.
+      'recovery_error',
+    ].includes(status)
   return (
-    <section className="text-ink mx-auto flex w-full max-w-3xl flex-col gap-5 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p role="status" className="text-ink-muted text-sm">
-          {t(status)}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {!readOnly && (
-            <Button
-              variant="secondary"
-              disabled={
-                !ready ||
-                closePending ||
-                refused ||
-                Boolean(conflict) ||
-                [
-                  'unavailable',
-                  'disabled',
-                  'invalid_input',
-                  'reload_required',
-                  'review_required',
-                  'superseded',
-                  'title_limit',
-                  'unauthenticated',
-                ].includes(status)
-              }
-              onClick={() => {
-                void actions.current?.save()
-              }}
-            >
-              {t('save')}
-            </Button>
-          )}
-          {!readOnly && status === 'unauthenticated' && (
-            <>
-              <Link
-                href="/login"
-                className={buttonClass({variant: 'secondary'})}
-              >
-                {t('signIn')}
-              </Link>
-              <Button
-                variant="secondary"
-                onClick={() => void actions.current?.resume()}
-              >
-                {t('resumeAfterSignIn')}
-              </Button>
-            </>
-          )}
-          {onClose && (
+    <>
+      <NoteWriting
+        id={`encrypted-editor-${noteId}`}
+        editors={
+          // A selected browser version that cannot be opened has no record, so
+          // the surfaces would be empty and every keystroke discarded. Keep the
+          // toolbar and close arrow, drop the textboxes.
+          status === 'recovery_error'
+            ? {title: null, body: null, field, readOnly: editorReadOnly}
+            : {title, body, field, readOnly: editorReadOnly}
+        }
+        pending={!ready}
+        leadingActions={
+          onClose ? (
             <Button
               variant="ghost"
+              iconOnly
               disabled={closePending || recoveryPending || resolutionPending}
-              onClick={() => {
-                void actions.current
-                  ?.close()
-                  .then((closed) => {
-                    if (closed) onClose()
-                  })
-                  .catch(() => setStatus('error'))
-              }}
+              onClick={closeFlow}
+              aria-label={t('close')}
             >
-              {t('close')}
+              <IconArrowLeft />
             </Button>
-          )}
-        </div>
-      </div>
-      <p className="text-ink-muted text-xs">{t('disclosure')}</p>
+          ) : undefined
+        }
+        viewAction={
+          !dialog || !canMaximize ? undefined : (
+            <Link
+              href={`/full/eton/${noteId}?from=encrypted`}
+              className={cn(
+                buttonClass({variant: 'ghost', iconOnly: true}),
+                'max-sm:hidden',
+              )}
+              aria-label={tNote('editor.fullPage')}
+              replace
+            >
+              <IconMaximize />
+            </Link>
+          )
+        }
+      />
       {ready && refused && !readOnly && onRecover && (
-        <RefusedRecovery
-          ownerId={ownerId}
-          vaultId={vaultId}
-          creationEnabled={creationEnabled}
-          recover={async (target) => {
-            if (!actions.current) throw new Error('Recovery unavailable')
-            await actions.current.recover(target)
-          }}
-        />
-      )}
-      {ready && (
-        <>
-          <NoteEditor
-            id={`encrypted-title-${noteId}`}
-            editor={title}
-            className="font-serif text-2xl wrap-anywhere"
+        <div className="px-4">
+          <RefusedRecovery
+            ownerId={ownerId}
+            vaultId={vaultId}
+            creationEnabled={creationEnabled}
+            recover={async (target) => {
+              if (!actions.current) throw new Error('Recovery unavailable')
+              await actions.current.recover(target)
+            }}
           />
-          <NoteEditor
-            id={`encrypted-body-${noteId}`}
-            editor={body}
-            className="min-h-64 font-serif"
-          />
-        </>
+        </div>
       )}
       {conflict && (
         <div className="border-control-border rounded-lg border p-4">
@@ -913,13 +1006,17 @@ export default function EncryptedEditor({
         </div>
       )}
       {(status === 'error' || status === 'recovery_error') && (
-        <div role="alert" className="text-destructive text-sm">
+        <div role="alert" className="text-destructive px-4 text-sm">
           {t(status === 'recovery_error' ? 'recoveryFailure' : 'failure')}{' '}
           <Button
             variant="link"
             onClick={() => {
-              if (!ready) {
+              // A failed open has nothing to retry in place; re-run the load.
+              // Clearing `ready` keeps the surfaces pending until it settles, so
+              // typing cannot land on a record that does not exist yet.
+              if (!ready || status === 'recovery_error') {
                 setStatus('loading')
+                setReady(false)
                 setAttempt((value) => value + 1)
                 return
               }
@@ -930,6 +1027,122 @@ export default function EncryptedEditor({
           </Button>
         </div>
       )}
-    </section>
+      <div className="bg-paper/50 border-hairline sticky inset-x-0 bottom-0 z-20 grid w-full shrink-0 grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-3 border-t p-4 backdrop-blur-sm max-md:pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <div className="flex shrink-0 items-center gap-2">
+          <NoteThemePicker
+            disabled={!ready || editorReadOnly}
+            theme={theme}
+            onPick={(value: NoteTheme | null) =>
+              actions.current?.edit('theme', value ?? '')
+            }
+          />
+        </div>
+        <div className="col-start-3 flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <EncryptedSaveStatus status={status} />
+          {!readOnly && status === 'unauthenticated' && (
+            <>
+              <Link
+                href="/login"
+                className={buttonClass({variant: 'secondary', size: 'sm'})}
+              >
+                {t('signIn')}
+              </Link>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void actions.current?.resume()}
+              >
+                {t('resumeAfterSignIn')}
+              </Button>
+            </>
+          )}
+          {!readOnly && status !== 'synced' && (
+            <Button
+              variant="ghost"
+              iconOnly
+              // The status trigger beside it is a muted cloud glyph too; the
+              // accent keeps the action distinguishable from the status.
+              className="text-accent"
+              disabled={saveDisabled || !canManualSave}
+              aria-label={t('save')}
+              title={t('save')}
+              onClick={() => {
+                void actions.current?.save()
+              }}
+            >
+              <IconCloudUp size={18} aria-hidden />
+            </Button>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
+const DANGER_STATUSES: PersistenceStatus[] = [
+  'error',
+  'recovery_error',
+  'unavailable',
+  'disabled',
+  'invalid_input',
+  'reload_required',
+]
+const WARNING_STATUSES: PersistenceStatus[] = [
+  'conflict',
+  'review_required',
+  'unauthenticated',
+  'title_limit',
+  'close_pending',
+  'superseded',
+]
+
+function EncryptedSaveStatus({status}: {status: PersistenceStatus}) {
+  const t = useTranslations('note.encryptedEditor')
+  const Icon = DANGER_STATUSES.includes(status)
+    ? IconCircleX
+    : WARNING_STATUSES.includes(status)
+      ? IconAlertTriangle
+      : status === 'syncing' || status === 'loading'
+        ? IconLoader2
+        : status === 'synced'
+          ? IconCloudCheck
+          : IconCloud
+  const danger = DANGER_STATUSES.includes(status)
+  const warning = WARNING_STATUSES.includes(status)
+  return (
+    <PopoverBase
+      anchor="top-end"
+      trigger={
+        <Icon
+          size={18}
+          aria-hidden
+          className={cn(
+            (status === 'syncing' || status === 'loading') &&
+              'animate-spin motion-reduce:animate-none',
+          )}
+        />
+      }
+      triggerAriaLabel={t(status)}
+      triggerClassName={cn(
+        buttonClass({variant: 'ghost', iconOnly: true}),
+        danger
+          ? 'text-destructive'
+          : warning
+            ? 'text-warning'
+            : 'text-ink-muted',
+      )}
+      className="border-hairline bg-paper-raised text-ink shadow-sheet rounded-lg border px-3 py-2 text-xs"
+    >
+      <p
+        className={cn(
+          'flex items-center gap-2',
+          danger && 'text-destructive',
+          warning && 'text-warning',
+        )}
+      >
+        <Icon size={16} aria-hidden />
+        <span>{t(status)}</span>
+      </p>
+    </PopoverBase>
   )
 }

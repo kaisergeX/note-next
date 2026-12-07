@@ -37,6 +37,23 @@ import {
 } from '~/lib/notes/search-reconciliation'
 import {NoteSearchRequestError} from '~/lib/notes/search-client'
 import NoteSearchControls from './note-search-controls'
+import {openNoteTitle} from '~/lib/notes/encryption/crypto'
+import {
+  getVaultRoot,
+  useLockState,
+  useVaultUnlocked,
+} from '~/lib/notes/encryption/runtime'
+import {getCachedVault} from '~/lib/notes/encryption/storage'
+import type {SealedEnvelope} from '~/lib/notes/encryption/protocol'
+import {sanitizeNoteHtml} from '~/lib/notes/html'
+import {noteText} from '~/lib/notes/text'
+
+type EncryptedTitleHeader = {
+  id: string
+  vaultId: string
+  contentId: string
+  title: SealedEnvelope
+}
 
 export default function NotesCollection({
   ownerId,
@@ -73,6 +90,126 @@ export default function NotesCollection({
     initialPage,
     records,
   )
+  const encryptionText = useTranslations('note.encryption')
+  const lockState = useLockState(ownerId)
+  const [vaultId, setVaultId] = useState<string | null>(null)
+  // A lock ends the usable vault session immediately, even before the cached
+  // vault id is forgotten.
+  const activeVaultId = lockState === 'unlocked' ? vaultId : null
+  const vaultUnlocked = useVaultUnlocked(ownerId, activeVaultId ?? '')
+  const [decrypted, setDecrypted] = useState<{
+    ownerId: string
+    vaultId: string
+    titles: Record<string, string>
+  } | null>(null)
+  const [titleRefresh, setTitleRefresh] = useState(0)
+  const encryptedIdsKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const note of notes)
+      if (note.authorId === ownerId && note.isEncrypted) ids.add(note.id)
+    for (const note of search.notes)
+      if (note.authorId === ownerId && note.isEncrypted) ids.add(note.id)
+    return [...ids].sort().join('|')
+  }, [notes, ownerId, search.notes])
+  useEffect(() => {
+    if (lockState !== 'unlocked') return
+    let active = true
+    void getCachedVault(ownerId).then(
+      (vault) => {
+        if (active) setVaultId(vault?.id ?? null)
+      },
+      () => {
+        if (active) setVaultId(null)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [lockState, ownerId])
+  useEffect(() => {
+    const clear = () => setDecrypted(null)
+    window.addEventListener('eton-vault-invalidated', clear)
+    return () => window.removeEventListener('eton-vault-invalidated', clear)
+  }, [])
+  useEffect(() => {
+    const refresh = () => setTitleRefresh((value) => value + 1)
+    window.addEventListener('encrypted-notes-changed', refresh)
+    return () => window.removeEventListener('encrypted-notes-changed', refresh)
+  }, [])
+  useEffect(() => {
+    if (browserWorkOnly || !vaultUnlocked || !activeVaultId) return
+    const targetIds = new Set(encryptedIdsKey ? encryptedIdsKey.split('|') : [])
+    if (!targetIds.size) return
+    const root = getVaultRoot(ownerId, activeVaultId)
+    if (!root) return
+    let active = true
+    void (async () => {
+      const titles: Record<string, string> = {}
+      let before: string | null = null
+      let complete = false
+      for (;;) {
+        const response = await fetch(
+          '/api/note-encryption' +
+            (before ? '?before=' + encodeURIComponent(before) : ''),
+          {cache: 'no-store'},
+        )
+        if (!response.ok) throw new Error('Encrypted titles unavailable')
+        const result = (await response.json()) as {
+          notes?: EncryptedTitleHeader[]
+          nextCursor?: string | null
+        }
+        if (!Array.isArray(result.notes))
+          throw new Error('Invalid encrypted headers')
+        await Promise.all(
+          result.notes.map(async (row) => {
+            if (!targetIds.has(row.id) || row.vaultId !== activeVaultId) return
+            try {
+              const opened = await openNoteTitle(
+                root,
+                ownerId,
+                {...row, noteId: row.id},
+                {vaultId: activeVaultId, noteId: row.id},
+              )
+              titles[row.id] = noteText(opened)
+                ? sanitizeNoteHtml(opened)
+                : encryptionText('untitled')
+            } catch {
+              titles[row.id] = encryptionText('untitled')
+            }
+          }),
+        )
+        if (!active) return
+        const next =
+          typeof result.nextCursor === 'string' ? result.nextCursor : null
+        if (!next) {
+          complete = true
+          break
+        }
+        if (next === before) break
+        before = next
+        if ([...targetIds].every((id) => titles[id] !== undefined)) break
+      }
+      // Only a complete scan proves a loaded encrypted note has no readable
+      // header. Keep it concealed when the request fails.
+      if (complete)
+        for (const id of targetIds) titles[id] ??= encryptionText('untitled')
+      if (!active || getVaultRoot(ownerId, activeVaultId) !== root) return
+      setDecrypted({ownerId, vaultId: activeVaultId, titles})
+    })().catch(() => {
+      // Keep concealed cards until the next unlock or list refresh.
+    })
+    return () => {
+      active = false
+    }
+  }, [
+    activeVaultId,
+    browserWorkOnly,
+    encryptedIdsKey,
+    encryptionText,
+    ownerId,
+    titleRefresh,
+    vaultUnlocked,
+  ])
   const listQuery = searching ? search.query : query
   const listSettled = searching
     ? search.pagesSettled
@@ -406,7 +543,21 @@ export default function NotesCollection({
         : saved
     // Multiple new-note versions have no server preview. Keep their common
     // identity and open a chooser rather than selecting a version by time.
-    const data = preview ?? {id, title: null, content: null, theme: null}
+    const decryptedTitle =
+      vaultUnlocked &&
+      decrypted?.ownerId === ownerId &&
+      decrypted.vaultId === activeVaultId &&
+      preview?.isEncrypted
+        ? decrypted.titles[id]
+        : undefined
+    const data =
+      decryptedTitle !== undefined
+        ? {
+            ...(preview ?? {id, title: null, content: null, theme: null}),
+            title: decryptedTitle,
+            isEncrypted: false,
+          }
+        : (preview ?? {id, title: null, content: null, theme: null})
     const href = browserWorkOnly
       ? withBrowserWorkReturn(
           savedIdentity
@@ -430,6 +581,7 @@ export default function NotesCollection({
         <>
           <NoteTiny
             data={data}
+            encrypted={decryptedTitle !== undefined}
             snippet={searching ? matches.get(id) : undefined}
             onOpen={(anchor) => {
               restored.current = false

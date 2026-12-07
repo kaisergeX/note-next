@@ -182,6 +182,8 @@ test('loaded editor replacements measure input and checkpoint commits after fixt
     ).toBeVisible()
   }
   await measure('encrypted32KiB', e.body, 'etoN-encrypted-note-recovery')
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   if (!ordinaryFirst) await measureOrdinary()
   if (cdp && profileDir) {
@@ -328,19 +330,25 @@ test('active production worker preserves offline sealed edits and reconnect auto
   await body.fill('Online baseline')
   await page.getByRole('button', {name: e.save, exact: true}).click()
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   await context.setOffline(true)
   try {
     await unlock(page, phrase)
+    await page.locator('[data-note-id]').first().click()
     await expect(body).toBeVisible()
     await body.fill(sentinel)
     await expect(
-      page.getByRole('status').filter({hasText: e.local}),
+      page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await unlock(page, phrase)
+    await page.locator('[data-note-id]').first().click()
     await expect(body).toContainText(sentinel)
     const marker = await page.evaluate(() => {
       const value = crypto.randomUUID()
@@ -349,7 +357,7 @@ test('active production worker preserves offline sealed edits and reconnect auto
     })
     await context.setOffline(false)
     await expect(
-      page.getByRole('status').filter({hasText: e.synced}),
+      page.getByRole('button', {name: e.synced, exact: true}),
     ).toBeVisible({timeout: 30_000})
     expect(
       await page.evaluate(
@@ -361,6 +369,8 @@ test('active production worker preserves offline sealed edits and reconnect auto
     await expect(body).toContainText(sentinel)
     expect(await noteApp.all()).toHaveLength(1)
 
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await context.setOffline(true)
     const cold = await context.newPage()
@@ -412,7 +422,7 @@ test('synthetic secrets stay out of network, SSR, browser persistence, caches an
   await page.getByRole('button', {name: e.save, exact: true}).click()
   const noteId = new URL((await sent).url()).pathname.split('/').at(-1)!
   await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
+    page.getByRole('button', {name: e.synced, exact: true}),
   ).toBeVisible()
   const persistent = await page.evaluate(async () => {
     const stores: unknown[] = []
@@ -459,6 +469,8 @@ test('synthetic secrets stay out of network, SSR, browser persistence, caches an
   } finally {
     await client.end()
   }
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
   await page.getByRole('button', {name: v.lock, exact: true}).click()
   const ssr: string[] = []
   for (const path of ['/en/collection/encrypted', `/en/full/eton/${noteId}`]) {

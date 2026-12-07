@@ -148,6 +148,11 @@ export const test = base.extend<{noteApp: NoteApp}>({
         return selected.id
       }
       await signIn()
+      // The dev-mode overlay indicator floats over the page and intercepts
+      // clicks near the viewport edges; tests do not need it.
+      await page.evaluate(() =>
+        document.querySelector('nextjs-portal')?.remove(),
+      )
       const session = await context.request.get('/api/auth/session')
       expect(session.ok()).toBe(true)
       // Fail before note mutations if the server points at another DB/secret.
