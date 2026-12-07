@@ -149,7 +149,18 @@ export const test = base.extend<{noteApp: NoteApp}>({
       }
       await signIn()
       // The dev-mode overlay indicator floats over the page and intercepts
-      // clicks near the viewport edges; tests do not need it.
+      // clicks near the viewport edges; tests do not need it. Hide it on every
+      // document: each navigation mounts a fresh portal, so a one-shot removal
+      // only covers the blank page this fixture starts on.
+      await page.addInitScript(() => {
+        const hide = () => {
+          const style = document.createElement('style')
+          style.textContent = 'nextjs-portal{display:none!important}'
+          document.head.append(style)
+        }
+        if (document.head) hide()
+        else document.addEventListener('DOMContentLoaded', hide)
+      })
       await page.evaluate(() =>
         document.querySelector('nextjs-portal')?.remove(),
       )

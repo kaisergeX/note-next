@@ -5,6 +5,7 @@ import type {SignedReplacement} from '../../lib/notes/encryption/authorization'
 import messages from '../../dictionaries/en.json' with {type: 'json'}
 import type {ConfirmedVault} from '../../lib/notes/encryption/runtime'
 const v = messages.note.vault
+const editor = messages.note.encryptedEditor
 function closedEnrollmentOrigin() {
   const origin = new URL(process.env.NOTES_CLOSED_ENROLLMENT_ORIGIN!)
   expect(origin.protocol).toBe('http:')
@@ -115,6 +116,53 @@ async function enroll(page: Page) {
   return kit
 }
 
+// Replacement controls live only in the credentials dialog, which is mounted
+// while unlocked. Bring the vault there before touching those controls.
+async function openCredentials(page: Page) {
+  const unlock = page.getByRole('button', {name: v.unlock, exact: true})
+  // A reload rehydrates before the vault controls mount; wait for either state.
+  await expect
+    .poll(
+      async () =>
+        (await unlock.isVisible()) ||
+        (await page
+          .getByRole('button', {name: v.lock, exact: true})
+          .isVisible()),
+    )
+    .toBe(true)
+  if (await unlock.isVisible()) {
+    // The dialog has no secret field for a passkey vault, so a recovery-mode
+    // unlock would leave its replacement buttons disabled. Use the passkey.
+    const passkey = page.getByRole('button', {name: v.usePasskey, exact: true})
+    if (await passkey.isVisible()) await passkey.click()
+    await unlock.click()
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
+  }
+  const dialog = page.getByRole('dialog', {
+    name: v.credentialSettings,
+    exact: true,
+  })
+  if (!(await dialog.isVisible())) {
+    await page
+      .getByRole('button', {name: v.credentialSettings, exact: true})
+      .click()
+    await expect(dialog).toBeVisible()
+  }
+}
+
+async function closeCredentials(page: Page) {
+  const dialog = page.getByRole('dialog', {
+    name: v.credentialSettings,
+    exact: true,
+  })
+  if (await dialog.isVisible()) {
+    await dialog.getByRole('button', {name: editor.close, exact: true}).click()
+    await expect(dialog).toBeHidden()
+  }
+}
+
 test('an expired uncommitted setup can restart in the same tab', async ({
   page,
   context,
@@ -223,6 +271,7 @@ test('overlapping passkey assertions remain usable and abandoned registrations r
       await lock.click()
     }
 
+    await openCredentials(page)
     await page
       .getByRole('button', {name: v.replacePasskey, exact: true})
       .click()
@@ -239,6 +288,8 @@ test('overlapping passkey assertions remain usable and abandoned registrations r
     for (let i = 0; i < 7; i++)
       expect(await ceremony(register)).toMatchObject({status: 'success'})
     expect(await ceremony(register)).toEqual({status: 'unavailable'})
+    await closeCredentials(page)
+    await lock.click()
     await unlock.click()
     await expect(lock).toBeVisible()
     await lock.click()
@@ -286,6 +337,13 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
     await expect(
       page.getByRole('button', {name: v.unlock, exact: true}),
     ).toBeVisible()
+    // Credential controls stay behind unlock plus the credentials dialog.
+    await expect(
+      page.getByRole('button', {name: v.replacePasskey, exact: true}),
+    ).toHaveCount(0)
+    await expect(
+      page.getByRole('button', {name: v.reconcile, exact: true}),
+    ).toHaveCount(0)
     await expect(page.getByLabel(v.passphrase, {exact: true})).not.toBeVisible()
     await page.getByRole('button', {name: v.unlock, exact: true}).click()
     await expect(
@@ -395,6 +453,7 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
       await page.getByRole('button', {name: v.lock, exact: true}).click()
       if (historical.active) {
         await page.route('**/api/note-vault', (route) => route.abort('failed'))
+        await openCredentials(page)
         await page.getByRole('button', {name: v.reconcile, exact: true}).click()
         await expect(
           page.getByRole('alert').filter({hasText: v.failed}),
@@ -404,6 +463,7 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
         ).toBeVisible()
         await page.unroute('**/api/note-vault')
       }
+      await openCredentials(page)
       await page.getByRole('button', {name: v.reconcile, exact: true}).click()
       await expect(
         page.getByRole('status').filter({
@@ -439,10 +499,13 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
     )
     expect(replacementOptions.ok()).toBe(true)
     expect(await replacementOptions.json()).toMatchObject({status: 'success'})
+    await closeCredentials(page)
+    await page.getByRole('button', {name: v.lock, exact: true}).click()
     await page.getByRole('button', {name: v.unlock, exact: true}).click()
     await expect(
       page.getByRole('button', {name: v.lock, exact: true}),
     ).toBeVisible()
+    await openCredentials(page)
     await page
       .getByRole('button', {name: v.replacePasskey, exact: true})
       .click()
@@ -453,6 +516,7 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
       .getByRole('button', {name: v.cancelReplacement, exact: true})
       .click()
     expect(browserPatches).toBe(0)
+    await closeCredentials(page)
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await page.getByRole('button', {name: v.unlock, exact: true}).click()
     await expect(
@@ -461,6 +525,7 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
     await page.getByRole('button', {name: v.lock, exact: true}).click()
     await page.getByRole('button', {name: v.useRecovery, exact: true}).click()
     await page.getByLabel(v.recoveryKey, {exact: true}).fill(kit)
+    await openCredentials(page)
     await page
       .getByRole('button', {name: v.replacePasskey, exact: true})
       .click()
@@ -480,9 +545,14 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
     await expect(
       page.getByRole('status').filter({hasText: v.replacementChanged}),
     ).toBeVisible()
+    // Replacement now happens while unlocked: the vault stays open and focus
+    // is not moved to the unlock control. Verify the new terminal state.
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
     await expect(
       page.getByRole('button', {name: v.unlock, exact: true}),
-    ).toBeFocused()
+    ).toHaveCount(0)
     const signed = patch.postDataJSON()
     expect(signed).toMatchObject({
       expectedRevision: vault.revision,
@@ -564,6 +634,7 @@ for (const scenario of ['uncommitted', 'committed', 'expired'] as const) {
       const kit = await enroll(page)
       await page.getByRole('button', {name: v.useRecovery, exact: true}).click()
       await page.getByLabel(v.recoveryKey, {exact: true}).fill(kit)
+      await openCredentials(page)
       await page
         .getByRole('button', {name: v.replacePasskey, exact: true})
         .click()
@@ -597,6 +668,7 @@ for (const scenario of ['uncommitted', 'committed', 'expired'] as const) {
           where owner_id = ${noteApp.ownerId} and credential_id = ${credentialId}
         `
         await page.reload()
+        await openCredentials(page)
         await page
           .getByRole('button', {name: v.retryReplacement, exact: true})
           .click()
@@ -611,6 +683,8 @@ for (const scenario of ['uncommitted', 'committed', 'expired'] as const) {
         await expect(
           page.getByText(v.replacementForgotten, {exact: true}),
         ).toBeVisible()
+        await closeCredentials(page)
+        await page.getByRole('button', {name: v.lock, exact: true}).click()
         await page.getByRole('button', {name: v.unlock, exact: true}).click()
         await expect(
           page.getByRole('button', {name: v.lock, exact: true}),
@@ -618,6 +692,9 @@ for (const scenario of ['uncommitted', 'committed', 'expired'] as const) {
         return
       }
       await page.reload()
+      // Unlock before the listener starts so its passkey assertion is not
+      // counted as part of the retry.
+      await openCredentials(page)
       const assertions: string[] = []
       const patches: unknown[] = []
       page.on('request', (request) => {
@@ -638,6 +715,8 @@ for (const scenario of ['uncommitted', 'committed', 'expired'] as const) {
       ).toBeVisible()
       expect(assertions).toEqual(committed ? [] : [credentialId])
       expect(patches).toEqual(committed ? [signed] : [signed, signed])
+      await closeCredentials(page)
+      await page.getByRole('button', {name: v.lock, exact: true}).click()
       await page.getByRole('button', {name: v.unlock, exact: true}).click()
       await expect(
         page.getByRole('button', {name: v.lock, exact: true}),

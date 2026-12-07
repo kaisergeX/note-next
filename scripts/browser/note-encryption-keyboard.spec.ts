@@ -86,9 +86,7 @@ for (const [locale, messages] of [
       page.getByRole('button', {name: n.create, exact: true}),
     ).toBeVisible()
     await activate(page.getByRole('button', {name: v.lock, exact: true}))
-    await expect(
-      page.getByRole('status').filter({hasText: v.locked}),
-    ).toBeVisible()
+    await expect(passphrase).toBeVisible()
 
     // Unlock again, then open the credentials dialog from the collection header.
     await enter(passphrase, phrase)
@@ -130,11 +128,16 @@ for (const [locale, messages] of [
     const patchStartedPromise = new Promise<void>((resolve) => {
       patchStarted = resolve
     })
+    let patchContinued!: () => void
+    const patchContinuedPromise = new Promise<void>((resolve) => {
+      patchContinued = resolve
+    })
     await page.route('**/api/note-vault', async (route) => {
       if (route.request().method() !== 'PATCH') return route.continue()
       patchStarted()
       await patchRelease
       await route.continue()
+      patchContinued()
     })
     await activate(button(v.confirmReplacement))
     await patchStartedPromise
@@ -142,6 +145,7 @@ for (const [locale, messages] of [
     await page.keyboard.press('Escape')
     await expect(credentialDialog).toBeVisible()
     releasePatch()
+    await patchContinuedPromise
     await page.unroute('**/api/note-vault')
     await expect(
       page.getByRole('status').filter({hasText: v.replacementChanged}),
@@ -193,7 +197,7 @@ for (const [locale, messages] of [
     await activate(page.getByRole('button', {name: e.close, exact: true}))
     await activate(page.getByRole('button', {name: v.lock, exact: true}))
     await expect(
-      page.getByRole('status').filter({hasText: v.locked}),
+      page.getByRole('button', {name: v.unlock, exact: true}),
     ).toBeVisible()
   })
 }

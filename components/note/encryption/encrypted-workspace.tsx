@@ -277,11 +277,17 @@ function EncryptedList({
     local.filter(
       (row) => row.stableNoteId === noteId && row.status !== 'synced',
     )
+  // When the server list cannot load, the browser copies are all the user has,
+  // so synced checkpoints must stay reachable. They hide again once the list
+  // loads, which is what keeps trashed notes from resurfacing as ghost cards.
+  const listUnavailable = error && !page
   const ids = [
     ...syncedIds,
     ...local
       .filter(
-        (row) => row.status !== 'synced' && !syncedIds.has(row.stableNoteId),
+        (row) =>
+          (listUnavailable || row.status !== 'synced') &&
+          !syncedIds.has(row.stableNoteId),
       )
       .map((row) => `local:${row.id}`),
   ]
@@ -353,7 +359,7 @@ function EncryptedList({
           </Button>
         </div>
       )}
-      {page ? (
+      {page || listUnavailable || ids.length ? (
         ids.length ? (
           <section aria-label={t('heading')} className="note-collection">
             <h2 className="sr-only">{t('heading')}</h2>
@@ -364,7 +370,7 @@ function EncryptedList({
               renderCard={(id) => {
                 if (id.startsWith('local:')) {
                   const row = local.find((item) => `local:${item.id}` === id)!
-                  const saved = page.rows.find(
+                  const saved = page?.rows.find(
                     (item) => item.id === row.stableNoteId,
                   )
                   return (
@@ -431,7 +437,8 @@ function EncryptedList({
                     </NoteCard>
                   )
                 }
-                const row = page.rows.find((item) => item.id === id)!
+                const row = page?.rows.find((item) => item.id === id)
+                if (!row) return null
                 return (
                   <NoteCard theme={row.theme} className="flex h-full flex-col">
                     <Button

@@ -107,6 +107,92 @@ Blocking or needing an owner decision:
    cannot go green without either fixing them or excluding them — owner call.
 4. Owner check, then commit, then push and PR. No council round is outstanding.
 
+## December 7, 2026 — red-suite round: release, keyboard, navigation, passkey
+
+Branch `feature/note-e2ee`. All work committed; see `git log`. Nothing pushed, no
+PR. This section supersedes the "Merge readiness" list below.
+
+### Two real production defects fixed
+
+1. **The production service worker could never install.** `public/sw.js`
+   precached the dev-only preview routes `/en/preview/encrypted-notes` and
+   `/vi/preview/encrypted-notes`, which call `notFound()` outside development
+   (`app/[locale]/preview/encrypted-notes/page.tsx:8`). Serwist rejected the
+   install with `bad-precaching-response`, so `navigator.serviceWorker.ready`
+   never resolved and the PWA never activated in production.
+   Fix: `isPreviewPath` in `lib/notes/network-policy.ts`, used by
+   `isPrecacheablePath`, plus coverage in `scripts/note-mutation.test.ts`.
+2. **Offline users were locked out of their own saved notes.** With the list
+   unavailable the collection showed a permanent "Opening vault…" spinner under
+   an alert promising "Saved browser versions are available below when present",
+   while the copies sat in IndexedDB. A council round (3 members, verdict C,
+   scores 3/10, 3/10, 2/10) drove the shape of the fix in
+   `components/note/encryption/encrypted-workspace.tsx`:
+   - `listUnavailable = error && !page`; the `ids` filter keeps `status:
+'synced'` local checkpoints in that state and hides them again once the
+     list loads, so online ghost-card pruning for trashed notes is unchanged.
+   - Render gate is `page || listUnavailable || ids.length`, which also removes
+     the infinite spinner.
+   - Both card branches use `page?.rows.find`, with a null guard.
+
+### Other fixes
+
+- **Keyboard (product a11y)**: the focus handoff after primary verification
+  fired while the recovery card was still `visibility:hidden`, so `focus()` was
+  a silent no-op and focus dropped to `<body>`. `visibility` is no longer
+  transitioned at `vault-controls.tsx:1090` and `:1166`; the existing comment
+  explains why.
+- **Keyboard (spec)**: the two stale `role="status"` + "Locked" assertions were
+  replaced with unlock-affordance assertions, and a `page.unroute` race was
+  fixed (the handler's late `route.continue()` threw `Route is already handled!`
+  and killed the page).
+- **Navigation mobile**: `scripts/browser/fixtures.ts` now hides the dev overlay
+  with an init script on every document — the old one-shot removal ran on the
+  blank page before any navigation, so it never applied. The spec was rewritten
+  to close-then-lock, because the full-page editor intentionally renders no
+  collection row and no lock control.
+- **Passkey**: a council round (3 verdicts B, scores 6/10, 4/10, 7/10, plus
+  `hy4-flash` no score) decided **spec-only**. Credential management stays
+  behind unlock plus the "Vault credentials" dialog; the spec now unlocks and
+  opens that dialog before every replacement/reconcile interaction, and one new
+  assertion encodes the policy (replacement and reconcile controls have count 0
+  while locked). Correction: these failures were never virtual-authenticator
+  flakiness — the handoff previously mislabeled them.
+
+### Verified
+
+- `pnpm lint`: PASS. `pnpm build`: PASS.
+- Node tests: `pnpm test:notes:encryption` 24 + 2; `note-mutation` +
+  `account-policy` 9/9.
+- `note-encryption-stress.spec`: 34 passed / 0 failed / 1 skipped (env-gated),
+  re-run AFTER the offline change.
+- `note-encryption-release.spec`: **4 passed**, against a production server.
+  This suite cannot run against `next dev`: `provider-wrapper.tsx:11-15`
+  disables service-worker registration in development. Run it with `pnpm build`,
+  then `AUTH_URL=http://localhost:3002 NEXTAUTH_URL=http://localhost:3002 pnpm start -p 3002`,
+  then `NOTES_TEST_ORIGIN=http://localhost:3002 pnpm test:notes:browser note-encryption-release.spec`.
+- `note-encryption-keyboard.spec`: 2 passed (both locales).
+- `note-encryption-navigation.spec`: 2 passed / 1 skipped (env-gated).
+- `note-passkey.spec`: 7 passed / 1 skipped (env-gated).
+
+Not re-run after the offline change: `note-encryption.spec`, keyboard,
+navigation and passkey. All four passed immediately before it, and the change
+only affects the list-unavailable state.
+
+### Open for the next thread
+
+1. Stale comments in `scripts/browser/note-encryption-stress.spec.ts` (around
+   lines 46-47, 756-757, 1249-1250) still say the offline grid cannot list
+   cards. Update the text; behavior was verified unchanged.
+2. Optional: dedupe offline cards by `stableNoteId` — a note can now yield two
+   cards while the list is unavailable (working plus retained header).
+3. Ghost cards while the list is unavailable are accepted and bounded: they
+   disappear once the list loads, and editing one offline then reconnecting
+   hits the refusal branch, so nothing is lost. Do not add a prune guard — the
+   server list is cursor-paginated, so a partial page cannot prove a header is
+   serverless.
+4. Owner check, then push and open the PR. Two or more commits are unpushed.
+
 ## December 7, 2026 — council round 1 on the deferred items, fixes applied
 
 Branch `feature/note-e2ee`, HEAD `b1c42c6`, all work **uncommitted**, no PR.

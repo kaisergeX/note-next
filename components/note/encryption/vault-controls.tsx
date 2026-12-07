@@ -1084,10 +1084,12 @@ export const VaultControls = forwardRef<
                   {/* Height animates via grid-template-rows 0fr to 1fr. Closed
                       bodies carry visibility:hidden (excluded from role
                       queries and the accessibility tree once collapsed) plus
-                      inert, which already covers the collapse window. */}
+                      inert, which already covers the collapse window. Visibility
+                      is not transitioned: a focus handoff right after expansion
+                      must land, and focus() is a no-op on a hidden element. */}
                   <div
                     className={cn(
-                      'grid grid-rows-[0fr] transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none',
+                      'grid grid-rows-[0fr] transition-[grid-template-rows] duration-200 motion-reduce:transition-none',
                       pending === 'primary' ? 'grid-rows-[1fr]' : 'invisible',
                     )}
                   >
@@ -1163,7 +1165,7 @@ export const VaultControls = forwardRef<
                   </div>
                   <div
                     className={cn(
-                      'grid grid-rows-[0fr] transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none',
+                      'grid grid-rows-[0fr] transition-[grid-template-rows] duration-200 motion-reduce:transition-none',
                       pending === 'recovery' ? 'grid-rows-[1fr]' : 'invisible',
                     )}
                   >

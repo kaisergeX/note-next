@@ -179,9 +179,8 @@ test('mobile synced title wraps, keyboard open focuses the editor, and browser c
   )
   const title = page.getByRole('textbox', {name: editor.title, exact: true})
   await expect(title).toBeFocused()
-  await expect(
-    page.getByRole('button', {name: vault.lock, exact: true}),
-  ).toBeVisible()
+  // While unlocked, the full-page encrypted editor renders no collection row
+  // and no lock control; only the passphrase gate must be absent.
   await expect(
     page.getByLabel(vault.passphrase, {exact: true}),
   ).not.toBeVisible()
@@ -205,9 +204,17 @@ test('mobile synced title wraps, keyboard open focuses the editor, and browser c
   await expect(
     page.getByRole('heading', {name: editor.recoverHeading, exact: true}),
   ).toBeVisible()
-  await page.getByRole('button', {name: vault.lock, exact: true}).click()
-  await unlock(page, phrase, vi.note)
+  // The full-page editor deliberately has no lock control. Close it to return
+  // to the collection, then lock from the collection header (close-then-lock).
   await page.getByRole('button', {name: editor.close, exact: true}).click()
+  const headerLock = page.getByRole('button', {
+    name: vault.lock,
+    exact: true,
+  })
+  await expect(headerLock).toBeVisible()
+  await headerLock.click()
+  await expect(page.getByLabel(vault.passphrase, {exact: true})).toBeVisible()
+  await unlock(page, phrase, vi.note)
   const date = await page.evaluate(
     (value) =>
       new Intl.DateTimeFormat('vi', {
