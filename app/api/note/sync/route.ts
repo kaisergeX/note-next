@@ -1,4 +1,8 @@
-import {encryptionRepository} from '~/lib/notes/encryption/server-http'
+import {
+  encryptionRepository,
+  hasValidOrigin,
+  logEncryptionError,
+} from '~/lib/notes/encryption/server-http'
 import {type NextRequest, NextResponse} from 'next/server'
 import {auth} from '~/auth'
 import {accountRepository} from '~/db/helper/account'
@@ -13,23 +17,22 @@ export async function POST(request: NextRequest) {
       status,
       headers: {'Cache-Control': 'private, no-store'},
     })
-  if (request.headers.get('origin') !== request.nextUrl.origin)
-    return reply({status: 'invalid_input'}, 403)
+  if (!hasValidOrigin(request)) return reply({status: 'invalid_input'}, 403)
   const session = await auth()
   if (!session?.user?.id || session.error)
     return reply({status: 'unauthenticated'}, 401)
-  if (
-    request.headers.get('x-note-encryption-protocol') !== '1' &&
-    (await encryptionRepository.getVault(session.user.id))
-  )
-    return NextResponse.json(
-      {status: 'reload_required'},
-      {status: 426, headers: {'Cache-Control': 'private, no-store'}},
-    )
-  // Bound the wire payload before parsing; never echo exceptions/SQL parameters.
-  if (Number(request.headers.get('content-length')) > SYNC_BODY_BYTE_LIMIT)
-    return reply({status: 'invalid_input'}, 413)
   try {
+    if (
+      request.headers.get('x-note-encryption-protocol') !== '1' &&
+      (await encryptionRepository.hasVault(session.user.id))
+    )
+      return NextResponse.json(
+        {status: 'reload_required'},
+        {status: 426, headers: {'Cache-Control': 'private, no-store'}},
+      )
+    // Bound the wire payload before parsing; never echo exceptions/SQL parameters.
+    if (Number(request.headers.get('content-length')) > SYNC_BODY_BYTE_LIMIT)
+      return reply({status: 'invalid_input'}, 413)
     const text = await readSyncBody(request)
     if (text === null) return reply({status: 'invalid_input'}, 413)
     let input: unknown
@@ -55,7 +58,8 @@ export async function POST(request: NextRequest) {
       }
     }
     return reply(result)
-  } catch {
+  } catch (error) {
+    logEncryptionError('POST /api/note/sync', error)
     return reply({status: 'retryable_error'}, 503)
   }
 }

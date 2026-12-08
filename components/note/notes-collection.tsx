@@ -59,10 +59,12 @@ export default function NotesCollection({
   ownerId,
   initialPage,
   browserWorkOnly = false,
+  encryptionVisible = false,
 }: {
   ownerId: string
   initialPage?: NotePage
   browserWorkOnly?: boolean
+  encryptionVisible?: boolean
 }) {
   const t = useTranslations('note.recovery')
   const editor = useTranslations('note.editor')
@@ -397,11 +399,7 @@ export default function NotesCollection({
     ids.filter((id) => {
       const saved = server.get(id)
       const record = local.get(id)?.[0]
-      return Boolean(
-        saved?.isEncrypted ??
-        record?.baseline.isEncrypted ??
-        (record && (record.noteId || record.baseline.id)),
-      )
+      return Boolean(saved?.isEncrypted ?? record?.baseline.isEncrypted)
     }),
   )
   const encryptedFilter = !browserWorkOnly && encryptedIds.size > 0
@@ -497,7 +495,6 @@ export default function NotesCollection({
   }
   const canLoad =
     !browserWorkOnly &&
-    !encryptedOnly &&
     (loaded || error) &&
     (searching || filter === 'all') &&
     !searchInProgress &&
@@ -757,7 +754,7 @@ export default function NotesCollection({
           </div>
         )}
       </div>
-      {!browserWorkOnly && (
+      {!browserWorkOnly && (encryptionVisible || encryptedFilter) && (
         <p className="text-ink-muted mb-4 text-xs">{searchText('scope')}</p>
       )}
       {search.active && searchFailure && (
@@ -828,7 +825,6 @@ export default function NotesCollection({
         </div>
       )}
       {!browserWorkOnly &&
-        !encryptedOnly &&
         !searchInProgress &&
         (!searching || !listQuery.isError) &&
         (searching || filter === 'all') &&

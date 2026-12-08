@@ -131,31 +131,31 @@ export class RecoverySealQueue {
     return this.running ?? this.start()
   }
   private start(): Promise<void> {
-    const running = this.run().finally(() => {
-      this.running = null
-      // Work can arrive after the loop drains but before this finalizer runs.
-      // Keep a restart failure observable through flush without marking it as
-      // unhandled when the first caller has already settled.
-      if (this.pending.size) this.start().catch(() => {})
-    })
+    const running = this.run()
     this.running = running
     return running
   }
   private async run() {
     const failures: unknown[] = []
-    while (this.pending.size) {
-      const [id, seal] = this.pending.entries().next().value!
-      this.pending.delete(id)
-      try {
-        await seal()
-      } catch (error) {
-        failures.push(error)
+    try {
+      while (this.pending.size) {
+        const [id, seal] = this.pending.entries().next().value!
+        this.pending.delete(id)
+        try {
+          await seal()
+        } catch (error) {
+          failures.push(error)
+        }
       }
+      if (failures.length) throw failures[0]
+    } finally {
+      this.running = null
     }
-    if (failures.length) throw failures[0]
   }
   async flush() {
-    await this.running
+    while (this.running || this.pending.size) {
+      await (this.running ?? this.start())
+    }
   }
   get queuedNotes() {
     return this.pending.size

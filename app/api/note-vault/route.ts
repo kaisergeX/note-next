@@ -4,6 +4,7 @@ import {
   encryptionReply,
   encryptionRepository,
   encryptedMutation,
+  logEncryptionError,
 } from '~/lib/notes/encryption/server-http'
 import {canonicalIdSchema} from '~/lib/notes/encryption/protocol'
 export async function GET(request: NextRequest) {
@@ -27,7 +28,8 @@ export async function GET(request: NextRequest) {
       status: 'success',
       vault: await encryptionRepository.getVault(access.ownerId!),
     })
-  } catch {
+  } catch (error) {
+    logEncryptionError('GET /api/note-vault', error)
     return encryptionReply({status: 'retryable_error'}, 503)
   }
 }

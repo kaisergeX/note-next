@@ -1,8 +1,209 @@
 # Encrypted list & editor rework — handoff to next agent
 
-Written November 27, 2026. Updated December 1, 2026 for a fresh thread and
-again December 1, 2026 after the owner-feedback round below. The section
-immediately below is current; later sections are historical record.
+Written November 27, 2026. Updated December 8, 2026 after Council Round 3 fixes
+and verification. The section immediately below is current; later sections are
+historical record.
+
+## December 8, 2026 — council round 3 verdict and fixes applied
+
+Council Round 3 (`gemini-4-neon`, `glm-5.3-flash`, `deepseek-v4.1-flash`,
+`subq-savant-1.4-free`) judged the Round 2 remediation work (8.8–9.5/10) and
+branch+working tree (8.5–8.6/10 vs 9.5 bar), unanimously confirming a clean
+plaintext boundary and returning **REQUEST CHANGES**.
+
+### Round 3 fixes applied and verified on build `XZMcif-FA0uBqQphfDokm`
+
+- **Reverse-proxy passkey origin (`app/api/note-vault/passkey/route.ts`,
+  `lib/notes/encryption/server-passkeys.ts`):** pass the validated `Origin`
+  header (`request.headers.get('origin') ?? ''`) instead of
+  `request.nextUrl.origin` into `passkeyCeremony`, restrict `AUTH_URL` parsing
+  to `http:`/`https:` (failing closed with `unavailable` when malformed), and
+  accept an optional `database` parameter for disposable-DB tests. Covered by a
+  new test in `scripts/note-encryption-server.test.ts` (10/10 passed).
+- **HTTP(S)-only `AUTH_URL` origin check & env docs
+  (`lib/notes/encryption/mutation-http.ts`, `.env.example`,
+  `scripts/note-encryption-body.test.ts`):** reject non-HTTP(S) `AUTH_URL`
+  schemes (such as `file:///...` matching `Origin: null`) and document that
+  `AUTH_URL` governs origin checks on `/api/note/sync` as well as encrypted
+  endpoints when set.
+- **SSR dedup, worker abort, setup-probe polish, self-healing cache:**
+  - Wrapped `isEncryptionVisible` in `React.cache()` (`server-http.ts`).
+  - `EncryptedList` aborts sibling workers immediately on `Invalid header` and
+    still surfaces the error while mounted (`encrypted-workspace.tsx`).
+  - `VaultControls` adds a 1.5 s fallback timer on the platform-authenticator
+    probe, hides `passkeyUnavailable` while `passkeyCapable === null`, preserves
+    `focusSetupAction` until probe settlement, and documents `verifySetupMatch`
+    as server-receipt consistency checking (`vault-controls.tsx`).
+  - `getCachedVault` clears and returns `null` on malformed/legacy IndexedDB
+    entries instead of throwing during offline fallback (`storage.ts`).
+- **CI workflow added (`.github/workflows/ci.yml`):** runs `pnpm lint`,
+  `pnpm test:notes:encryption`, `pnpm test:notes:sync`, and
+  `node scripts/run-note-encryption-server-tests.mjs` against a PostgreSQL 16
+  service container.
+- **Verification on `XZMcif-FA0uBqQphfDokm`:**
+  - `pnpm lint`: PASS (0 errors).
+  - `pnpm test:notes:encryption`: **29 + 2 PASS**.
+  - `pnpm test:notes:sync`: **69 PASS**.
+  - `pnpm test:notes:encryption:server`: **10 PASS**.
+  - `scripts/note-autosave-http.test.ts`: **1 PASS** (paired `:3002` prod preview).
+  - **14-spec Playwright run (95 passed / 0 failed / 0 skipped)** covering all
+    11 ordinary-note specs omitted from the earlier 10-spec run plus
+    `note-passkey` (9/9), `note-vault-replacement` (8/8), and `note-encryption`
+    (4/4) against paired open (`:3002`) and closed (`:3003`) production servers
+    on a disposable DB (dropped and verified absent).
+
+## December 8, 2026 — council round 2 fixes applied and verified (uncommitted)
+
+Branch `feature/note-e2ee` at `71fed7b` (matching `origin/feature/note-e2ee`),
+all Round 2 fixes below are **uncommitted** in the working tree. Production
+build ID: `xGVt1KG2U_YMM6lMnbrfQ` (Serwist worker written to `public/sw.js`,
+206 precached URLs, 7.99 MB).
+
+### Fixes applied in this pass
+
+- **Regression fixed — recovery-authorized primary replacement:**
+  - `components/note/encryption/vault-controls.tsx`: added dedicated
+    `replaceAuth` (`'primary' | 'recovery'`) state and a `useRecovery` /
+    `usePassphrase` / `usePasskey` toggle inside the unlocked credentials
+    dialog (placed after the replace buttons to preserve keyboard tab order).
+    `beginReplacement` passes `authMethod` to `rawUnlock`, and recovery-mode
+    replacement buttons stay disabled until `entry` is non-empty.
+- **High items fixed:**
+  - **Locked `pendingBlock`:** `VaultControls` now renders `pendingBlock` in
+    the locked `unlockPanel` (when `details` is true) so Retry / Check status /
+    Forget remain reachable after reload while locked. `{messages}` renders
+    inside `credentialDialog` while the dialog is open and in the main view
+    otherwise.
+  - **Strict vault schema & setup validation order:**
+    `lib/notes/encryption/storage.ts` exports `cachedVaultSchema` and
+    `parseConfirmedVault`, rejecting invalid/missing `authorization` when
+    `authorizationVersion === 1` and non-null `authorization` when
+    `authorizationVersion === 0`.
+    `components/note/encryption/encrypted-workspace.tsx` `refresh()` projects
+    the 9 `ConfirmedVault` fields, validates via `parseConfirmedVault`, and runs
+    its `validate` callback before `cacheConfirmedVault` / `setVault`.
+  - **`matchesSetup` receipt check (`verifySetupMatch`):**
+    `vault-controls.tsx` splits `inspectSetup` + `verifySetupMatch`; when
+    `lastOperationId !== candidate.setupId`, it fetches
+    `/api/note-vault?operationId=...` and verifies the receipt's `operationId`
+    and `appliedRevision` match the current vault revision before accepting a
+    rotated primary wrapper.
+  - **`/eton` Encrypted filter, scope notice, and pagination:**
+    `db/repositories/note-encryption.ts` adds `hasVault`;
+    `lib/notes/encryption/server-http.ts` exports `isEncryptionVisible` (used by
+    `app/[locale]/(note)/layout.tsx`, `app/[locale]/settings/account/page.tsx`,
+    and `app/[locale]/(note)/eton/page.tsx`, gating the vault lookup behind
+    `NOTE_ENCRYPTION_ENROLLMENT_ENABLED !== 'true'`).
+    `components/note/notes-collection.tsx` drops the third clause
+    `(record && (record.noteId || record.baseline.id))` from `encryptedIds`,
+    gates the search-scope sentence on `encryptionVisible || encryptedFilter`,
+    and restores infinite-scroll pagination under the Encrypted filter.
+  - **Hydration button-swap race (`VaultControls`):** `passkeyCapable` now
+    starts as `null` (SSR-identical, buttons disabled until the
+    `PublicKeyCredential` probe settles) with distinct `key="setup-passkey"` /
+    `key="setup-passphrase"` keys so setup buttons never swap mid-click.
+- **Medium & Low items fixed:**
+  - **Seal queue (`lib/notes/encryption/recovery.ts`):** `running` is cleared in
+    `run()`'s `finally` block (zero microtask gap), and `flush()` loops on
+    `while (this.running || this.pending.size)` without swallowing errors.
+  - **Origin check & error logging (`lib/notes/encryption/mutation-http.ts`,
+    `server-http.ts`, API routes):** `hasValidOrigin` compares against
+    `new URL(process.env.AUTH_URL).origin` when set (failing closed if invalid)
+    with a `nextUrl.origin` fallback; `formatEncryptionError`/`logEncryptionError`
+    log safe error codes/messages without Drizzle SQL/params; `app/api/note/sync/route.ts`
+    moves `hasVault` inside the `try` block and returns 503 on transient errors.
+  - **Cursor validation & setup 23505 parity
+    (`db/repositories/note-encryption.ts`):** `parseEncryptedHeaderCursor`
+    validates calendar rollover (rejecting e.g. `2026-02-30`, `2025-02-29`, year
+    `0000`) and `app/api/note-encryption/route.ts` rejects `before !== null`
+    when invalid (400). Extracted `isSameSetup` so the SQLSTATE `23505` catch
+    path shares the exact idempotency predicate.
+  - **Passkey hardening (`lib/notes/encryption/server-passkeys.ts`):** extracted
+    `persistPasskeyCredential` using `.onConflictDoNothing().returning()` and
+    comparing `publicKey` on conflict; narrowed `try/catch` in `passkeyCeremony`
+    so only WebAuthn verification and base64url decode map to `invalid_input`.
+  - **Oversized encrypted bodies (`lib/notes/encryption/crypto.ts`,
+    `components/note/encryption/encrypted-editor.tsx`):** added
+    `exceedsEncryptedNoteLimit` and `content_limit` status so oversized bodies do
+    not retry every 30 s.
+  - **List abort/concurrency (`encrypted-workspace.tsx`,
+    `lib/notes/encryption/sync.ts`):** `EncryptedList` uses `AbortController`
+    and a 6-worker concurrency pool for blank-title `fetchEncryptedNote` calls.
+  - **Copy & privacy page (`dictionaries/en.json`, `dictionaries/vi.json`,
+    `components/note/note-sync-actions.tsx`, `app/[locale]/trust/privacy/page.tsx`):**
+    added `note.recovery.reload_required` for ordinary drafts, added
+    `note.encryptedEditor.content_limit`, clarified `common.pages.noteStorage`
+    to describe enabled encrypted notes accurately, and updated the privacy page
+    Last Update Date to `December 8, 2026`.
+- **Test coverage gaps closed:**
+  - `scripts/note-encryption-storage.test.ts`: seal-queue restart window &
+    `flush()` error propagation, `parseConfirmedVault`, `exceedsEncryptedNoteLimit`.
+  - `scripts/note-encryption-body.test.ts`: `handleEncryptedMutation`
+    isolation, `hasValidOrigin` (`AUTH_URL` override/invalid/fallback),
+    `formatEncryptionError` SQL/param stripping.
+  - `scripts/note-encryption-server.test.ts`: calendar-invalid cursors, 51-row
+    tie-break pagination, `23505` fallback paths, `persistPasskeyCredential`
+    conflict/owner/key checks, `hasVault`.
+  - `scripts/note-autosave-http.test.ts`: HTTP 426 `reload_required` for a vault
+    owner without `x-note-encryption-protocol: 1` (and 200 with header).
+  - `scripts/browser/note-vault-replacement.spec.ts`: updated for credentials
+    dialog + locked `pendingBlock` + forged `lastOperationId` without receipt
+    refusal (**8/8 passed**).
+  - `scripts/browser/note-passkey.spec.ts`: added recovery-key-authorized
+    passkey replacement after losing original authenticator and fixed closed-origin
+    post-`goto` lock check (**9/9 passed**).
+  - `scripts/browser/note-encryption.spec.ts`: added `/eton` Encrypted filter,
+    ordinary-draft non-misclassification, pagination, closed-origin search-scope
+    gate, and `/api/note-encryption` cursor/51-row/tie-break route tests (**4/4 passed**).
+  - `scripts/browser/note-encryption-stress.spec.ts`: updated the closed-creation
+    test (`setOffline(true)` before online-uploading `e.close`, and scoped
+    `e.recoverConfirm` dialog) (**36/36 passed**).
+  - `scripts/note-encryption-backup-rehearsal.mjs`: updated UI selectors for
+    the credentials dialog and status button (**Chromium, Firefox, WebKit all passed**).
+
+### Verification on production build `xGVt1KG2U_YMM6lMnbrfQ`
+
+- `pnpm lint` (`tsc --noEmit` + `eslint .`): PASS (0 errors).
+- `pnpm test:notes:encryption`: **29 + 2 PASS**.
+- `pnpm test:notes:sync`: **69 PASS**.
+- `pnpm test:notes:encryption:server` (disposable DB): **9 PASS**.
+- `pnpm test:notes` (disposable `_test` DB, dropped cleanly): **87 PASS**.
+- `scripts/note-autosave-http.test.ts` (against `:3002` prod preview): **1 PASS**.
+- `pnpm build` (`next build && serwist build`): PASS (build `xGVt1KG2U_YMM6lMnbrfQ`, 206 URLs, 7.99 MB).
+- Playwright browser matrix against paired open (`:3002`, `AUTH_URL=http://localhost:3002`, flags `true`) and closed (`:3003`, `AUTH_URL=http://localhost:3003`, flags `false`) production servers:
+  - Combined 10-spec run before the test-only fix in `note-encryption-stress.spec.ts`: 75 passed / 1 failed (`note-encryption-stress.spec.ts:910` closed-creation test).
+  - After fixing `note-encryption-stress.spec.ts:910`, `note-encryption-stress.spec.ts`: **36/36 passed**.
+  - Combined across all 10 specs on `xGVt1KG2U_YMM6lMnbrfQ` (**76 passed / 0 failed / 0 skipped**):
+    - `note-vault-replacement.spec.ts`: 8/8
+    - `note-passkey.spec.ts`: 9/9
+    - `note-encryption.spec.ts`: 4/4
+    - `note-encryption-keyboard.spec.ts`: 2/2
+    - `note-encryption-navigation.spec.ts`: 3/3
+    - `note-encryption-release.spec.ts`: 4/4
+    - `note-encryption-stress.spec.ts`: 36/36
+    - `note-close.spec.ts`: 7/7
+    - `note-card-colors.spec.ts`: 2/2
+    - `note-sidebar.spec.ts`: 1/1
+- Local operator rehearsals:
+  - `node --env-file=.env.local scripts/note-encryption-migration-rehearsal.mjs`: PASS (21 migrations, `legacyFlag: false` 148.67 ms, `legacyFlag: true` 155.62 ms; generated DBs dropped).
+  - `node --env-file=.env.local scripts/note-encryption-backup-rehearsal.mjs` on `xGVt1KG2U_YMM6lMnbrfQ`: PASS on `chromium` (158.0.8127.18), `firefox` (159.0), and `webkit` (27.2); generated DBs dropped.
+  - `scripts/note-encryption-upgrade.mjs`: not run (`.playwright-mcp/release-baseline` is absent locally).
+
+### Remaining for owner & Round 3
+
+1. **History purge + QA vault rotation:** `c5c957f` and `d57864a` still hold the
+   old QA passphrase/recovery key in git history, and `origin/feature/note-e2ee`
+   is pushed at `71fed7b` (explicit owner approval required before rewriting
+   history and force-pushing; rotate the local QA vault afterward).
+2. **Open owner product/scope decisions (unchanged):**
+   - Trashed encrypted note with unsaved local checkpoints (keep vs prune after deadline).
+   - Discard action on local-only draft cards (behind confirmation).
+   - App-wide `reloadOnOnline={false}` (comment / update affordance).
+   - Dead `quarantined` status (remove vs reserve).
+   - Splitting docs, rehearsal scripts, and `/preview/encrypted-notes` out of the PR.
+3. Commit Round 2 fixes and run Council Round 3 with the 5-member council
+   (`gpt-6-luna`, `glm-5.3-flash`, `deepseek-v4.1-flash`, `subq-savant-1.4-free`,
+   `gemini-4-neon`).
 
 ## December 8, 2026 — council round 2: findings recorded, fixes pending
 

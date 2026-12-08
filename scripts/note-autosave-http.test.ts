@@ -7,6 +7,7 @@ import {eq, inArray} from 'drizzle-orm'
 import {encode} from 'next-auth/jwt'
 import {usersTable} from '../db/schema/users'
 import {notesTable} from '../db/schema/notes'
+import {noteVaultsTable} from '../db/schema/note-vaults'
 import type {SyncRequest, SyncResult} from '../lib/notes/sync'
 
 const origin = process.env.NOTES_TEST_ORIGIN
@@ -180,8 +181,66 @@ test('sync HTTP boundary: auth, same origin, account isolation, strict payloads,
     })
     assert.equal(malformed.status, 400)
     assert.deepEqual(await malformed.json(), {status: 'invalid_input'})
+
+    // A vault owner hitting /api/note/sync without the protocol header gets HTTP 426.
+    const vaultOwner = await user()
+    const vaultId = randomUUID()
+    const setupId = randomUUID()
+    const baseWrapper = {
+      version: 1,
+      algorithm: 'AES-256-GCM',
+      ownerId: vaultOwner.id,
+      vaultId,
+      wrapperId: randomUUID(),
+      profileId: 'pbkdf2-sha256-600000',
+      passkeyBinding: null,
+      salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+      iv: 'AAAAAAAAAAAAAAAA',
+      ciphertext:
+        'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    }
+    await db.insert(noteVaultsTable).values({
+      id: vaultId,
+      ownerId: vaultOwner.id,
+      setupId,
+      lastOperationId: setupId,
+      primaryWrapper: {...baseWrapper, purpose: 'passphrase'},
+      recoveryWrapper: {
+        ...baseWrapper,
+        wrapperId: randomUUID(),
+        purpose: 'recovery',
+        profileId: null,
+        salt: null,
+      },
+    })
+    const staleTab = await post(
+      {...request, ownerId: vaultOwner.id, creationId: randomUUID()},
+      vaultOwner.cookie,
+    )
+    assert.equal(staleTab.status, 426)
+    assert.match(staleTab.headers.get('cache-control') ?? '', /no-store/)
+    assert.deepEqual(await staleTab.json(), {status: 'reload_required'})
+    const freshTab = await fetch(`${origin}/api/note/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Cookie: vaultOwner.cookie,
+        'x-note-encryption-protocol': '1',
+      },
+      body: JSON.stringify({
+        ...request,
+        ownerId: vaultOwner.id,
+        creationId: randomUUID(),
+      }),
+    })
+    assert.equal(freshTab.status, 200)
+    assert.equal(((await freshTab.json()) as SyncResult).status, 'success')
   } finally {
     if (owners.length) {
+      await db
+        .delete(noteVaultsTable)
+        .where(inArray(noteVaultsTable.ownerId, owners))
       await db.delete(notesTable).where(inArray(notesTable.authorId, owners))
       await db.delete(usersTable).where(inArray(usersTable.id, owners))
     }

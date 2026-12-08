@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {readEncryptionBody} from '../lib/notes/encryption/read-body'
+import {
+  formatEncryptionError,
+  handleEncryptedMutation,
+  hasValidOrigin,
+} from '../lib/notes/encryption/mutation-http'
 const bytes = (value: string) => new TextEncoder().encode(value)
 test('bounds actual streamed bytes with no content length before JSON buffering', async () => {
   let cancelled = false
@@ -58,5 +63,113 @@ test('checks declared size, UTF-8 bytes, malformed UTF-8 and strict JSON', async
       headers: new Headers(),
     }),
     {ok: true},
+  )
+})
+
+test('hasValidOrigin honors AUTH_URL, fails closed when malformed, and falls back when unset', () => {
+  const request = (
+    origin: string | null,
+    nextOrigin = 'http://localhost:3000',
+  ) => ({
+    headers: new Headers(origin === null ? {} : {origin}),
+    nextUrl: {origin: nextOrigin},
+  })
+  assert.equal(hasValidOrigin(request(null), 'https://notes.example'), false)
+  assert.equal(
+    hasValidOrigin(
+      request('https://notes.example', 'http://127.0.0.1:3000'),
+      'https://notes.example/callback',
+    ),
+    true,
+  )
+  assert.equal(
+    hasValidOrigin(
+      request('http://127.0.0.1:3000', 'http://127.0.0.1:3000'),
+      'https://notes.example',
+    ),
+    false,
+  )
+  assert.equal(
+    hasValidOrigin(request('http://localhost:3000'), 'not-a-valid-url'),
+    false,
+  )
+  assert.equal(hasValidOrigin(request('null'), 'file:///etc/passwd'), false)
+  assert.equal(hasValidOrigin(request('http://localhost:3000'), ''), true)
+  assert.equal(hasValidOrigin(request('http://evil.invalid'), undefined), false)
+})
+
+test('handleEncryptedMutation isolates body parsing from operation errors and sanitizes error logs', async () => {
+  const stream = (value: Uint8Array<ArrayBuffer>) =>
+    new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(c) {
+        c.enqueue(value)
+        c.close()
+      },
+    })
+  const reply = (body: unknown, status = 200) => ({body, status})
+  const authorize = async () => ({ownerId: 'owner-1'})
+  const tooLarge = await handleEncryptedMutation(
+    {body: null, headers: new Headers({'content-length': '100'})},
+    'PUT /test',
+    authorize,
+    async () => ({status: 'success'}),
+    reply,
+    10,
+  )
+  assert.deepEqual(tooLarge, {status: 413, body: {status: 'invalid_input'}})
+  const badJson = await handleEncryptedMutation(
+    {body: stream(bytes('{')), headers: new Headers()},
+    'PUT /test',
+    authorize,
+    async () => ({status: 'success'}),
+    reply,
+  )
+  assert.deepEqual(badJson, {status: 400, body: {status: 'invalid_input'}})
+  const badUtf8 = await handleEncryptedMutation(
+    {body: stream(new Uint8Array([255])), headers: new Headers()},
+    'PUT /test',
+    authorize,
+    async () => ({status: 'success'}),
+    reply,
+  )
+  assert.deepEqual(badUtf8, {status: 400, body: {status: 'invalid_input'}})
+
+  const prevError = console.error
+  const logged: unknown[][] = []
+  console.error = (...args: unknown[]) => logged.push(args)
+  try {
+    const opTypeError = await handleEncryptedMutation(
+      {body: stream(bytes('{"ok":true}')), headers: new Headers()},
+      'PUT /test',
+      authorize,
+      async () => {
+        throw new TypeError('internal bug')
+      },
+      reply,
+    )
+    assert.deepEqual(opTypeError, {
+      status: 503,
+      body: {status: 'retryable_error'},
+    })
+    assert.equal(logged.length, 1)
+  } finally {
+    console.error = prevError
+  }
+
+  const drizzleErr = Object.assign(
+    new Error(
+      'Failed query: insert into "notes" values ($1)\nparams: SECRET_PLAINTEXT',
+    ),
+    {cause: Object.assign(new Error('duplicate key value'), {code: '23505'})},
+  )
+  assert.deepEqual(formatEncryptionError(drizzleErr), {
+    code: '23505',
+    message: 'duplicate key value',
+  })
+  assert.deepEqual(
+    formatEncryptionError(
+      new Error('Failed query: select * from notes\nparams: SECRET'),
+    ),
+    {message: 'Database query failed'},
   )
 })

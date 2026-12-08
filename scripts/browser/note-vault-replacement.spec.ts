@@ -9,6 +9,7 @@ import {
 import {decodeRecoveryKey, unwrapRoot} from '../../lib/notes/encryption/crypto'
 import type {ConfirmedVault} from '../../lib/notes/encryption/runtime'
 const v = messages.note.vault
+const editor = messages.note.encryptedEditor
 test.beforeEach(async ({noteApp}) => {
   expect(noteApp.ownerId).toBeTruthy()
 })
@@ -40,6 +41,26 @@ async function prepareSetup(page: Page) {
   return {phrase, recovery}
 }
 
+async function openCredentials(page: Page) {
+  const unlock = page.getByRole('button', {name: v.unlock, exact: true})
+  const lock = page.getByRole('button', {name: v.lock, exact: true})
+  await expect
+    .poll(async () => (await unlock.isVisible()) || (await lock.isVisible()))
+    .toBe(true)
+  if (await unlock.isVisible()) return null
+  const dialog = page.getByRole('dialog', {
+    name: v.credentialSettings,
+    exact: true,
+  })
+  if (!(await dialog.isVisible())) {
+    await page
+      .getByRole('button', {name: v.credentialSettings, exact: true})
+      .click()
+    await expect(dialog).toBeVisible()
+  }
+  return dialog
+}
+
 async function setup(page: Page) {
   const credentials = await prepareSetup(page)
   await page.getByRole('button', {name: v.activate, exact: true}).click()
@@ -47,21 +68,33 @@ async function setup(page: Page) {
     'type',
     'password',
   )
+  await page.getByLabel(v.passphrase, {exact: true}).fill(credentials.phrase)
+  await page.getByRole('button', {name: v.unlock, exact: true}).click()
   await expect(
-    page.getByRole('button', {name: v.replacePassphrase, exact: true}),
+    page.getByRole('button', {name: v.lock, exact: true}),
   ).toBeVisible()
   return credentials
 }
 async function prepare(page: Page, recovery: string) {
-  await page.getByRole('button', {name: v.useRecovery, exact: true}).click()
-  await page.getByLabel(v.recoveryKey, {exact: true}).fill(recovery)
-  await page
+  let dialog = await openCredentials(page)
+  if (!dialog) {
+    await page.getByRole('button', {name: v.useRecovery, exact: true}).click()
+    await page.getByLabel(v.recoveryKey, {exact: true}).fill(recovery)
+    await page.getByRole('button', {name: v.unlock, exact: true}).click()
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
+    dialog = await openCredentials(page)
+  }
+  await dialog!.getByRole('button', {name: v.useRecovery, exact: true}).click()
+  await dialog!.getByLabel(v.recoveryKey, {exact: true}).fill(recovery)
+  await dialog!
     .getByRole('button', {name: v.replacePassphrase, exact: true})
     .click()
   await expect(
-    page.getByLabel(v.replacementConfirmation, {exact: true}),
+    dialog!.getByLabel(v.replacementConfirmation, {exact: true}),
   ).toBeVisible()
-  return page.locator('p.font-mono').first().innerText()
+  return dialog!.locator('p.font-mono').first().innerText()
 }
 async function intentRows(page: Page) {
   return page.evaluate(
@@ -188,6 +221,43 @@ test('setup retry refuses a substituted primary wrapper with no accepted operati
   ).toBeVisible()
   await expect(page.getByText(v.reconciled, {exact: true})).toHaveCount(0)
   await expect(page.getByLabel(v.passphrase, {exact: true})).toHaveCount(0)
+  await page.unroute('**/api/note-vault')
+  // Also refuse a changed primary wrapper with a forged lastOperationId that has no receipt.
+  await page.route('**/api/note-vault**', async (route) => {
+    const request = route.request()
+    const current = (await (await page.request.get('/api/note-vault')).json())
+      .vault as ConfirmedVault
+    const ciphertext = current.primaryWrapper.ciphertext
+    const forged = {
+      ...current,
+      lastOperationId: crypto.randomUUID(),
+      primaryWrapper: {
+        ...current.primaryWrapper,
+        ciphertext:
+          ciphertext.slice(0, -1) + (ciphertext.endsWith('A') ? 'B' : 'A'),
+      },
+    }
+    if (request.method() === 'POST')
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({status: 'conflict', vault: forged}),
+      })
+    if (new URL(request.url()).searchParams.has('operationId'))
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({status: 'success', vault: forged, receipt: null}),
+      })
+    return route.continue()
+  })
+  await page.getByRole('button', {name: v.retrySetup, exact: true}).click()
+  await expect(
+    page.getByRole('alert').filter({hasText: v.failed}),
+  ).toBeVisible()
+  await expect(page.getByText(v.reconciled, {exact: true})).toHaveCount(0)
+  await expect(page.getByLabel(v.passphrase, {exact: true})).toHaveCount(0)
+  await page.unroute('**/api/note-vault**')
 })
 
 for (const competingSetup of [false, true]) {
@@ -349,11 +419,12 @@ test('primary replacement fails closed when durable browser storage fails', asyn
 }) => {
   test.setTimeout(120000)
   const {phrase} = await setup(page)
-  await page.getByLabel(v.passphrase, {exact: true}).fill(phrase)
-  await page
+  const dialog = (await openCredentials(page))!
+  await dialog.getByLabel(v.passphrase, {exact: true}).fill(phrase)
+  await dialog
     .getByRole('button', {name: v.replacePassphrase, exact: true})
     .click()
-  const nextPhrase = await page.locator('p.font-mono').first().innerText()
+  const nextPhrase = await dialog.locator('p.font-mono').first().innerText()
   await page.evaluate(() => {
     const original = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (...args) {
@@ -366,15 +437,16 @@ test('primary replacement fails closed when durable browser storage fails', asyn
   page.on('request', (request) => {
     if (request.method() === 'PATCH') patches++
   })
-  await page
+  await dialog
     .getByLabel(v.replacementConfirmation, {exact: true})
     .fill(nextPhrase)
-  await page
+  await dialog
     .getByRole('button', {name: v.confirmReplacement, exact: true})
     .click()
   await expect(
-    page.getByRole('alert').filter({hasText: v.failed}),
+    dialog.getByRole('alert').filter({hasText: v.failed}),
   ).toContainText(v.failed)
+  await dialog.getByRole('button', {name: editor.close, exact: true}).click()
   expect(patches).toBe(0)
   expect(await intentRows(page)).toHaveLength(0)
   await page.reload()

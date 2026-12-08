@@ -22,7 +22,11 @@ import Button, {buttonClass} from '~/components/ui/button'
 import {Link} from '~/i18n/navigation'
 import {sanitizeNoteHtml} from '~/lib/notes/html'
 import {meaningfulContent} from '~/lib/notes/sync'
-import {openNote, sealNote} from '~/lib/notes/encryption/crypto'
+import {
+  exceedsEncryptedNoteLimit,
+  openNote,
+  sealNote,
+} from '~/lib/notes/encryption/crypto'
 import {MAX_ENCRYPTED_TITLE_LENGTH} from '~/lib/notes/encryption/protocol'
 import RefusedRecovery from './refused-recovery'
 import {stageEncryptedRecovery} from '~/lib/notes/encryption/stage-recovery'
@@ -68,6 +72,7 @@ type PersistenceStatus =
   | 'review_required'
   | 'superseded'
   | 'title_limit'
+  | 'content_limit'
   | 'close_pending'
   | 'recovery_error'
   | 'unauthenticated'
@@ -228,6 +233,8 @@ export default function EncryptedEditor({
     }
     const titleTooLong = () =>
       (record?.draft.title?.length ?? 0) > MAX_ENCRYPTED_TITLE_LENGTH
+    const bodyTooLarge = () =>
+      Boolean(record && exceedsEncryptedNoteLimit(record.draft))
     const localStatus = (): PersistenceStatus =>
       (retainedId ? 'superseded' : null) ??
       record?.refusal ??
@@ -238,9 +245,11 @@ export default function EncryptedEditor({
           ? 'review_required'
           : titleTooLong()
             ? 'title_limit'
-            : record && !hasPendingEncryptedEdits(record)
-              ? 'synced'
-              : 'local')
+            : bodyTooLarge()
+              ? 'content_limit'
+              : record && !hasPendingEncryptedEdits(record)
+                ? 'synced'
+                : 'local')
     const checkpoint = async () => {
       // An empty new draft has no note to checkpoint. Persisting one would
       // leave a phantom browser copy after the editor closes.
@@ -350,7 +359,7 @@ export default function EncryptedEditor({
         record.authenticationRequired ||
         needsReconciliation ||
         !navigator.onLine ||
-        (!record.flight && titleTooLong()) ||
+        (!record.flight && (titleTooLong() || bodyTooLarge())) ||
         !hasPendingEncryptedEdits(record) ||
         emptyNewDraft(record)
       )
@@ -480,7 +489,7 @@ export default function EncryptedEditor({
         record.refusal ||
         record.authenticationRequired ||
         needsReconciliation ||
-        (!record.flight && titleTooLong()) ||
+        (!record.flight && (titleTooLong() || bodyTooLarge())) ||
         !navigator.onLine
       )
         return
@@ -912,6 +921,7 @@ export default function EncryptedEditor({
       'review_required',
       'superseded',
       'title_limit',
+      'content_limit',
       'unauthenticated',
       // No record exists, so a save would silently do nothing.
       'recovery_error',
@@ -1094,6 +1104,7 @@ const WARNING_STATUSES: PersistenceStatus[] = [
   'review_required',
   'unauthenticated',
   'title_limit',
+  'content_limit',
   'close_pending',
   'superseded',
 ]

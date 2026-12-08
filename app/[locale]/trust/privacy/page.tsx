@@ -24,7 +24,7 @@ export default function Privacy() {
           className="prose prose-sm prose-appearance text-ink mx-auto max-w-prose"
         >
           <div className="text-right text-sm">
-            Last Update Date: July, 11 2023
+            Last Update Date: December 8, 2026
           </div>
 
           <h2>The summary</h2>

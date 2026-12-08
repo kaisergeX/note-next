@@ -44,7 +44,7 @@
       "rateLimitTitle": "Rate limit exceeded",
       "rateLimitBody": "We detected too many requests from your devices in a short period. Please wait before trying again.",
       "noteStorageTitle": "How notes are stored",
-      "noteStorage": "Ordinary note titles and text are readable by the application and stored on our servers. When you create an encrypted note, your browser encrypts its title and text before saving. The server stores ciphertext and wrapped keys. Your account, note and vault identifiers, ciphertext size, timestamps, revision, trash deadline, archive status and color remain visible. Copies previously saved as ordinary text may remain in backups or on other devices. Anyone with your recovery key and wrapped vault can read your encrypted notes. Losing every unlock method and the recovery key means losing access.",
+      "noteStorage": "Ordinary note titles and text are readable by the application and stored on our servers. When encrypted notes are enabled and you create an encrypted note, your browser encrypts its title and text before saving. The server stores ciphertext and wrapped keys. Your account, note and vault identifiers, ciphertext size, timestamps, revision, trash deadline, archive status and color remain visible. Copies previously saved as ordinary text may remain in backups or on other devices. Anyone with your recovery key and wrapped vault can read your encrypted notes. Losing every unlock method and the recovery key means losing access.",
       "privacyLanguage": "This privacy policy is currently available in English only."
     }
   },
@@ -528,6 +528,7 @@
       "superseded": "Another editor saved a newer browser copy. Your edits are kept separately under Saved on this browser. Close this editor to choose a version.",
       "close_pending": "Sync did not finish. Your edits are encrypted in this browser. Use Sync now to retry, or close and reopen this browser version later.",
       "title_limit": "This title is too long to sync with its current formatting. Your draft is encrypted in this browser. Shorten the title or remove formatting to sync.",
+      "content_limit": "This note is too large to sync. Your draft is encrypted in this browser. Shorten the note to sync.",
       "unauthenticated": "Sync is paused. Your edits remain encrypted on this browser. Sign in to the original account, then check sign-in to resume.",
       "resumeAfterSignIn": "Check sign-in and resume",
       "signIn": "Sign in",
@@ -800,6 +801,7 @@
       "local": "Sync pending",
       "storageFailed": "Could not store the latest changes on this device. Keep this page open until saving succeeds, or export your draft.",
       "unauthenticated": "Sign in again to sync. Your draft stays on this device if local storage succeeded.",
+      "reload_required": "Saving stopped because the app must be reloaded. Your draft stays on this device and can sync after reloading.",
       "invalid_input": "This note could not be saved. Check its size or export your draft.",
       "account_changed": "Your account changed. This draft belongs to the original account.",
       "failed": "Saving failed. Retry or export your draft.",

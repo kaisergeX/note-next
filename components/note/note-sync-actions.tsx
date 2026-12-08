@@ -61,7 +61,7 @@ export default function NoteSyncActions({
       )}
       {reload && (
         <p className="text-destructive text-sm" role="alert">
-          {encryptionT('reload_required')}
+          {t('reload_required')}
         </p>
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">

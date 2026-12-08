@@ -5,6 +5,7 @@ import {
   encryptionReply,
   encryptionRepository,
   encryptedMutation,
+  logEncryptionError,
 } from '~/lib/notes/encryption/server-http'
 type Context = {params: Promise<{id: string}>}
 export async function GET(request: NextRequest, context: Context) {
@@ -18,7 +19,8 @@ export async function GET(request: NextRequest, context: Context) {
     return encryptionReply(
       note ? {status: 'success', note} : {status: 'unavailable'},
     )
-  } catch {
+  } catch (error) {
+    logEncryptionError('GET /api/note-encryption/[id]', error)
     return encryptionReply({status: 'retryable_error'}, 503)
   }
 }

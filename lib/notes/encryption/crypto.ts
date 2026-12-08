@@ -114,6 +114,15 @@ export async function sealNote(
     ),
   })
 }
+export function exceedsEncryptedNoteLimit(content: {
+  title: string | null
+  content: string | null
+}) {
+  return (
+    (content.content !== null && content.content.length > 262144) ||
+    utf8(content.title).length + utf8(content.content).length > MAX_NOTE_BYTES
+  )
+}
 function validateContent(value: {title: unknown; content: unknown}) {
   if (
     !(

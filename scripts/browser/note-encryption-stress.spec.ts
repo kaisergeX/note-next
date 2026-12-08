@@ -949,11 +949,19 @@ test('closed creation can stage refused encrypted work into a reviewed existing 
   await body.fill('Rich text refused creation')
   await body.press('ControlOrMeta+a')
   await body.press('ControlOrMeta+b')
-  await page.getByRole('button', {name: e.close, exact: true}).click()
-  await expect(page.getByRole('dialog')).not.toBeVisible()
-  await page.getByRole('button', {name: v.lock, exact: true}).click()
-  await expect(page.getByLabel(v.passphrase, {exact: true})).toBeVisible()
-  const preparedSource = await checkpointPair(page)
+  // Keep the new note uncreated on enabledOrigin so closedOrigin hits creation refusal.
+  let preparedSource
+  await page.context().setOffline(true)
+  try {
+    await page.getByRole('button', {name: e.close, exact: true}).click()
+    await expect(page.getByRole('dialog')).not.toBeVisible()
+    await page.getByRole('button', {name: v.lock, exact: true}).click()
+    await expect(page.getByLabel(v.passphrase, {exact: true})).toBeVisible()
+    preparedSource = await checkpointPair(page)
+  } finally {
+    await page.context().setOffline(false)
+  }
+  expect(preparedSource.header.noteId).toBeNull()
   expect(preparedSource.mode?.epoch).toBe(preparedSource.header.capturedEpoch)
   await page.goto(`${closedOrigin}/en/collection/encrypted`)
   await expect(
@@ -1017,13 +1025,19 @@ test('closed creation can stage refused encrypted work into a reviewed existing 
     ),
   ).toBeLessThanOrEqual(390)
   await destination.click()
-  const confirmation = page.getByRole('dialog')
+  const confirmation = page.getByRole('dialog', {
+    name: e.recoverConfirm,
+    exact: true,
+  })
   await expect(confirmation).toContainText('Existing destination content')
   await confirmation.getByRole('button', {name: 'Cancel', exact: true}).click()
   await expect(confirmation).not.toBeVisible()
   expect(writes).toHaveLength(1)
   await destination.click()
-  const secondConfirmation = page.getByRole('dialog')
+  const secondConfirmation = page.getByRole('dialog', {
+    name: e.recoverConfirm,
+    exact: true,
+  })
   await expect(secondConfirmation).toContainText('Existing destination content')
   // Another device saves after the user sees the preview. Staging must
   // reject that stale choice and show the new content before proceeding.

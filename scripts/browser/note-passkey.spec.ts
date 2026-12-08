@@ -131,8 +131,6 @@ async function openCredentials(page: Page) {
     )
     .toBe(true)
   if (await unlock.isVisible()) {
-    // The dialog has no secret field for a passkey vault, so a recovery-mode
-    // unlock would leave its replacement buttons disabled. Use the passkey.
     const passkey = page.getByRole('button', {name: v.usePasskey, exact: true})
     if (await passkey.isVisible()) await passkey.click()
     await unlock.click()
@@ -500,7 +498,8 @@ test('virtual authenticator PRF enrollment, signed replacement, reconciliation a
     expect(replacementOptions.ok()).toBe(true)
     expect(await replacementOptions.json()).toMatchObject({status: 'success'})
     await closeCredentials(page)
-    await page.getByRole('button', {name: v.lock, exact: true}).click()
+    const lockButton = page.getByRole('button', {name: v.lock, exact: true})
+    if (await lockButton.isVisible()) await lockButton.click()
     await page.getByRole('button', {name: v.unlock, exact: true}).click()
     await expect(
       page.getByRole('button', {name: v.lock, exact: true}),
@@ -818,5 +817,75 @@ test('missing authenticator PRF cannot activate a vault and offers generated pas
   } finally {
     await session.send('WebAuthn.removeVirtualAuthenticator', {authenticatorId})
     await session.detach()
+  }
+})
+
+test('recovery key authorizes passkey replacement when the original passkey is lost', async ({
+  page,
+  context,
+  noteApp,
+}) => {
+  test.setTimeout(120000)
+  const first = await virtualAuthenticator(context, page)
+  let second: Awaited<ReturnType<typeof virtualAuthenticator>> | undefined
+  try {
+    const kit = await enroll(page)
+    await first.session.send('WebAuthn.removeVirtualAuthenticator', {
+      authenticatorId: first.authenticatorId,
+    })
+    await first.session.detach()
+    second = await virtualAuthenticator(context, page)
+    await page.reload()
+    await page.getByRole('button', {name: v.useRecovery, exact: true}).click()
+    await page.getByLabel(v.recoveryKey, {exact: true}).fill(kit)
+    await page.getByRole('button', {name: v.unlock, exact: true}).click()
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
+    await page
+      .getByRole('button', {name: v.credentialSettings, exact: true})
+      .click()
+    const dialog = page.getByRole('dialog', {
+      name: v.credentialSettings,
+      exact: true,
+    })
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', {name: v.useRecovery, exact: true}).click()
+    const replacePasskey = dialog.getByRole('button', {
+      name: v.replacePasskey,
+      exact: true,
+    })
+    await expect(replacePasskey).toBeDisabled()
+    await dialog.getByLabel(v.recoveryKey, {exact: true}).fill(kit)
+    await expect(replacePasskey).toBeEnabled()
+    await replacePasskey.click()
+    await dialog
+      .getByRole('button', {name: v.confirmReplacement, exact: true})
+      .click()
+    await expect(
+      dialog.getByRole('status').filter({hasText: v.replacementChanged}),
+    ).toBeVisible()
+    await closeCredentials(page)
+    await page.getByRole('button', {name: v.lock, exact: true}).click()
+    await page.reload()
+    await page.getByRole('button', {name: v.unlock, exact: true}).click()
+    await expect(
+      page.getByRole('button', {name: v.lock, exact: true}),
+    ).toBeVisible()
+    expect(noteApp.ownerId).toBeTruthy()
+  } finally {
+    if (second) {
+      await second.session.send('WebAuthn.removeVirtualAuthenticator', {
+        authenticatorId: second.authenticatorId,
+      })
+      await second.session.detach()
+    } else {
+      await first.session
+        .send('WebAuthn.removeVirtualAuthenticator', {
+          authenticatorId: first.authenticatorId,
+        })
+        .catch(() => {})
+      await first.session.detach().catch(() => {})
+    }
   }
 })

@@ -104,10 +104,11 @@ export async function sendEncryptedFlight(
 }
 export async function fetchEncryptedNote(
   noteId: string,
+  signal?: AbortSignal,
 ): Promise<EncryptedRemote | null> {
   const response = await fetch(
     `/api/note-encryption/${encodeURIComponent(noteId)}`,
-    {cache: 'no-store', credentials: 'same-origin'},
+    {cache: 'no-store', credentials: 'same-origin', signal},
   )
   const result = await response.json()
   if (result.status === 'success')

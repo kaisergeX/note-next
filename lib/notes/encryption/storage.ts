@@ -357,7 +357,7 @@ export async function clearEncryptedAccountStorage(ownerId: string) {
   else await remove()
   changed()
 }
-const cachedVaultSchema = z
+export const cachedVaultSchema = z
   .strictObject({
     id: canonicalIdSchema,
     ownerId: canonicalIdSchema,
@@ -365,13 +365,10 @@ const cachedVaultSchema = z
     setupId: z.uuid(),
     lastOperationId: z.uuid(),
     authorizationVersion: z.union([z.literal(0), z.literal(1)]).default(0),
-    authorization: z
-      .unknown()
+    authorization: authorizationSchema
+      .nullable()
       .optional()
-      .transform((value) => {
-        const parsed = authorizationSchema.safeParse(value)
-        return parsed.success ? parsed.data : null
-      }),
+      .transform((value) => value ?? null),
     primaryWrapper: vaultWrapperSchema,
     recoveryWrapper: vaultWrapperSchema,
   })
@@ -382,8 +379,20 @@ const cachedVaultSchema = z
       v.primaryWrapper.vaultId === v.id &&
       v.recoveryWrapper.vaultId === v.id &&
       v.recoveryWrapper.purpose === 'recovery' &&
-      v.primaryWrapper.purpose !== 'recovery',
+      v.primaryWrapper.purpose !== 'recovery' &&
+      (v.authorizationVersion === 1
+        ? v.authorization !== null
+        : v.authorization === null),
   )
+export function parseConfirmedVault(
+  input: unknown,
+  expectedOwnerId?: string,
+): ConfirmedVault {
+  const vault = cachedVaultSchema.parse(input)
+  if (expectedOwnerId && vault.ownerId !== expectedOwnerId)
+    throw new Error('Invalid vault')
+  return vault
+}
 export async function cacheConfirmedVault(input: ConfirmedVault) {
   const vault = cachedVaultSchema.parse(input)
   await db.vaults.put({
@@ -397,7 +406,13 @@ export async function getCachedVault(
   ownerId: string,
 ): Promise<ConfirmedVault | null> {
   const entry = await db.vaults.get(ownerId)
-  return entry ? cachedVaultSchema.parse(entry.publicVault) : null
+  if (!entry) return null
+  const parsed = cachedVaultSchema.safeParse(entry.publicVault)
+  if (!parsed.success || parsed.data.ownerId !== ownerId) {
+    await db.vaults.delete(ownerId).catch(() => {})
+    return null
+  }
+  return parsed.data
 }
 
 export async function saveReplacementIntent(

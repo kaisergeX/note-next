@@ -44,7 +44,7 @@
       "rateLimitTitle": "Quá nhiều yêu cầu",
       "rateLimitBody": "Chúng tôi nhận được quá nhiều yêu cầu từ thiết bị của bạn trong thời gian ngắn. Vui lòng đợi trước khi thử lại.",
       "noteStorageTitle": "Cách lưu trữ ghi chú",
-      "noteStorage": "Ứng dụng có thể đọc tiêu đề và nội dung của ghi chú thường được lưu trên máy chủ. Khi bạn tạo ghi chú mã hóa, trình duyệt mã hóa tiêu đề và nội dung trước khi lưu. Máy chủ lưu bản mã và khóa đã được bọc. Tài khoản, mã ghi chú, mã kho, kích thước bản mã, thời gian, phiên bản, hạn xóa, trạng thái lưu trữ và màu vẫn hiển thị. Các bản thường đã lưu có thể còn trong bản sao lưu hoặc trên thiết bị khác. Người có khóa khôi phục và dữ liệu khóa đã bọc có thể đọc ghi chú mã hóa. Nếu mất mọi phương thức mở khóa và khóa khôi phục, bạn sẽ mất quyền truy cập.",
+      "noteStorage": "Ứng dụng có thể đọc tiêu đề và nội dung của ghi chú thường được lưu trên máy chủ. Khi tính năng ghi chú mã hóa được bật và bạn tạo ghi chú mã hóa, trình duyệt mã hóa tiêu đề và nội dung trước khi lưu. Máy chủ lưu bản mã và khóa đã được bọc. Tài khoản, mã ghi chú, mã kho, kích thước bản mã, thời gian, phiên bản, hạn xóa, trạng thái lưu trữ và màu vẫn hiển thị. Các bản thường đã lưu có thể còn trong bản sao lưu hoặc trên thiết bị khác. Người có khóa khôi phục và dữ liệu khóa đã bọc có thể đọc ghi chú mã hóa. Nếu mất mọi phương thức mở khóa và khóa khôi phục, bạn sẽ mất quyền truy cập.",
       "privacyLanguage": "Chính sách quyền riêng tư hiện chỉ có bằng tiếng Anh."
     }
   },
@@ -528,6 +528,7 @@
       "superseded": "Trình chỉnh sửa khác đã lưu bản mới hơn. Chỉnh sửa của bạn được giữ riêng trong mục Đã lưu trên trình duyệt này. Đóng trình chỉnh sửa này để chọn một phiên bản.",
       "close_pending": "Chưa đồng bộ xong. Chỉnh sửa của bạn đã được mã hóa trong trình duyệt này. Hãy chọn Đồng bộ ngay để thử lại hoặc đóng và mở lại bản trên trình duyệt sau.",
       "title_limit": "Tiêu đề có định dạng hiện tại quá dài để đồng bộ. Bản nháp đã được mã hóa trong trình duyệt này. Hãy rút ngắn tiêu đề hoặc bỏ định dạng để đồng bộ.",
+      "content_limit": "Ghi chú này quá lớn để đồng bộ. Bản nháp đã được mã hóa trong trình duyệt này. Hãy rút ngắn ghi chú để đồng bộ.",
       "unauthenticated": "Đã tạm dừng đồng bộ. Nội dung chỉnh sửa vẫn được mã hóa trên trình duyệt này. Đăng nhập lại tài khoản ban đầu, rồi kiểm tra đăng nhập để tiếp tục.",
       "resumeAfterSignIn": "Kiểm tra đăng nhập và tiếp tục",
       "signIn": "Đăng nhập",
@@ -800,6 +801,7 @@
       "local": "Chờ đồng bộ",
       "storageFailed": "Không thể lưu thay đổi mới nhất trên thiết bị. Giữ trang này mở cho đến khi lưu thành công hoặc xuất bản nháp.",
       "unauthenticated": "Đăng nhập lại để đồng bộ. Bản nháp còn trên thiết bị nếu đã lưu cục bộ thành công.",
+      "reload_required": "Đã dừng lưu vì cần tải lại ứng dụng. Bản nháp vẫn được giữ trên thiết bị này và có thể đồng bộ sau khi tải lại.",
       "invalid_input": "Không thể lưu ghi chú này. Kiểm tra kích thước hoặc xuất bản nháp.",
       "account_changed": "Tài khoản đã thay đổi. Bản nháp này thuộc tài khoản ban đầu.",
       "failed": "Lưu thất bại. Thử lại hoặc xuất bản nháp.",

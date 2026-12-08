@@ -38,6 +38,11 @@ export function parseEncryptedHeaderCursor(cursor: string) {
   if (rest.length || !headerCursorTimestampSchema.safeParse(createdAt).success)
     return null
   if (!noteId || !id.safeParse(noteId).success) return null
+  if (Number(createdAt.slice(0, 4)) < 1) return null
+  const millis = `${createdAt.slice(0, 23)}Z`
+  const parsed = new Date(millis)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== millis)
+    return null
   return {createdAt, id: noteId}
 }
 export const setupVaultSchema = z.strictObject({
@@ -79,6 +84,19 @@ const same = (a: unknown, b: unknown): boolean => {
     )
   )
 }
+function isSameSetup(
+  current: typeof vaults.$inferSelect,
+  v: z.infer<typeof setupVaultSchema>,
+) {
+  return (
+    current.setupId === v.setupId &&
+    current.id === v.vaultId &&
+    same(current.primaryWrapper, v.primaryWrapper) &&
+    same(current.recoveryWrapper, v.recoveryWrapper) &&
+    current.authorizationVersion === (v.authorizationVersion ?? 0) &&
+    same(current.authorization, v.authorization ?? null)
+  )
+}
 export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
   async function owned<T>(
     ownerId: string,
@@ -92,6 +110,14 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
         .for('update')
       return owner ? run(tx) : {status: 'unavailable' as const}
     })
+  }
+  async function hasVault(ownerId: string, connection = db) {
+    const [vault] = await connection
+      .select({id: vaults.id})
+      .from(vaults)
+      .where(eq(vaults.ownerId, ownerId))
+      .limit(1)
+    return Boolean(vault)
   }
   async function getVault(ownerId: string, connection = db) {
     const [vault] = await connection
@@ -150,6 +176,7 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
         : 'passkey_assertion_required'
   }
   return {
+    hasVault,
     getVault,
     async getOperation(ownerId: string, operationId: string) {
       return owned(ownerId, async (tx) => {
@@ -191,16 +218,7 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
           const current = await getVault(ownerId, tx)
           if (current)
             return {
-              status:
-                current.setupId === v.setupId &&
-                current.id === v.vaultId &&
-                same(current.primaryWrapper, v.primaryWrapper) &&
-                same(current.recoveryWrapper, v.recoveryWrapper) &&
-                current.authorizationVersion ===
-                  (v.authorizationVersion ?? 0) &&
-                same(current.authorization, v.authorization ?? null)
-                  ? 'success'
-                  : 'conflict',
+              status: isSameSetup(current, v) ? 'success' : 'conflict',
               vault: current,
             }
           if (v.authorizationVersion !== 1 || !v.authorization)
@@ -249,7 +267,10 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
         if (!unique) throw error
         const vault = await getVault(ownerId)
         if (!vault) throw error
-        return {status: 'conflict', vault}
+        return {
+          status: isSameSetup(vault, v) ? 'success' : 'conflict',
+          vault,
+        }
       }
     },
     async replacePrimary(ownerId: string, input: unknown) {

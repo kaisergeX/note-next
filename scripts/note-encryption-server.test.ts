@@ -11,6 +11,10 @@ import {
   encryptedHeaderCursor,
   parseEncryptedHeaderCursor,
 } from '../db/repositories/note-encryption'
+import {
+  passkeyCeremony,
+  persistPasskeyCredential,
+} from '../lib/notes/encryption/server-passkeys'
 import {createAccountRepository} from '../db/repositories/account'
 import {createNoteRepository} from '../db/repositories/notes'
 import {
@@ -156,6 +160,74 @@ test('header pages use a creation-time tuple cursor that survives anchor deletio
       [ids[1], ids[0]],
     )
     assert.deepEqual(await repo.headers(f.owner.id, ids[0], false), [])
+    // Calendar-invalid dates are rejected at cursor parse time.
+    for (const invalidDate of [
+      '2026-02-30T00:00:00.000000Z',
+      '2026-13-01T00:00:00.000000Z',
+      '0000-01-01T00:00:00.000000Z',
+      '2025-02-29T00:00:00.000000Z',
+    ])
+      assert.equal(parseEncryptedHeaderCursor(`${invalidDate}|${ids[0]}`), null)
+    assert.deepEqual(
+      parseEncryptedHeaderCursor(`2024-02-29T23:59:59.123456Z|${ids[0]}`),
+      {createdAt: '2024-02-29T23:59:59.123456Z', id: ids[0]},
+    )
+
+    // 51-row boundary with an identical createdAt tie-break (id desc) across page 1/2.
+    const pager = await fixture()
+    assert.equal(await repo.hasVault(pager.owner.id), false)
+    assert.equal(
+      (await repo.setup(pager.owner.id, pager.setup)).status,
+      'success',
+    )
+    assert.equal(await repo.hasVault(pager.owner.id), true)
+    const tiedIds = [randomUUID(), randomUUID(), randomUUID()].sort()
+    const newerIds = Array.from({length: 48}, () => randomUUID())
+    for (const [index, noteId] of newerIds.entries()) {
+      assert.equal(
+        (
+          await repo.write(
+            pager.owner.id,
+            noteId,
+            write(pager.setup.vaultId, noteId),
+          )
+        ).status,
+        'success',
+      )
+      await db
+        .update(notesTable)
+        .set({createdAt: new Date(Date.UTC(2026, 5, 2, 0, 0, index))})
+        .where(eq(notesTable.id, noteId))
+    }
+    for (const noteId of tiedIds) {
+      assert.equal(
+        (
+          await repo.write(
+            pager.owner.id,
+            noteId,
+            write(pager.setup.vaultId, noteId),
+          )
+        ).status,
+        'success',
+      )
+      await db
+        .update(notesTable)
+        .set({createdAt: new Date('2026-06-01T12:00:00.123456Z')})
+        .where(eq(notesTable.id, noteId))
+    }
+    const page1 = await repo.headers(pager.owner.id, null, false)
+    assert.equal(page1.length, 51)
+    const boundaryCursor = encryptedHeaderCursor(
+      page1[49].createdOrder,
+      page1[49].id,
+    )
+    assert.equal(page1[48].id, tiedIds[2])
+    assert.equal(page1[49].id, tiedIds[1])
+    const page2 = await repo.headers(pager.owner.id, boundaryCursor, false)
+    assert.deepEqual(
+      page2.map((row) => row.id),
+      [tiedIds[0]],
+    )
   } finally {
     if (enrollment === undefined)
       delete process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
@@ -353,9 +425,116 @@ test('disabled enrollment, concurrent setup, exact lost acknowledgement with rep
   assert.ok(vault)
   delete process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
   const winner = vault.setupId === f.setup.setupId ? f.setup : losing
+  const loser = vault.setupId === f.setup.setupId ? losing : f.setup
   assert.equal((await repo.setup(f.owner.id, winner)).status, 'success')
   assert.equal('replacePrimary' in repo, true)
   assert.deepEqual(await repo.getVault(f.owner.id), vault)
+
+  // Exercise the 23505 fallback handler directly with idempotency, conflict and missing-vault cases.
+  const raceRepo = createNoteEncryptionRepository(
+    new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction')
+          return async () => {
+            throw Object.assign(new Error('unique violation'), {code: '23505'})
+          }
+        return Reflect.get(target, prop)
+      },
+    }),
+  )
+  assert.equal((await raceRepo.setup(f.owner.id, winner)).status, 'success')
+  assert.equal((await raceRepo.setup(f.owner.id, loser)).status, 'conflict')
+  const emptyOwner = await fixture()
+  await assert.rejects(raceRepo.setup(emptyOwner.owner.id, emptyOwner.setup), {
+    code: '23505',
+  })
+})
+
+test('persistPasskeyCredential verifies owner and publicKey on conflict', async () => {
+  const f = await fixture()
+  const other = await fixture()
+  const credentialId = `cred-${randomUUID()}`
+  const base = {
+    credentialId,
+    ownerId: f.owner.id,
+    vaultId: f.setup.vaultId,
+    rpId: 'localhost',
+    publicKey: 'pub-key-1',
+    counter: 0,
+    transports: ['internal'],
+  }
+  assert.deepEqual(await persistPasskeyCredential(db, base), {
+    status: 'success',
+    credentialId,
+  })
+  assert.deepEqual(await persistPasskeyCredential(db, base), {
+    status: 'success',
+    credentialId,
+  })
+  assert.deepEqual(
+    await persistPasskeyCredential(db, {...base, publicKey: 'pub-key-2'}),
+    {status: 'unavailable'},
+  )
+  assert.deepEqual(
+    await persistPasskeyCredential(db, {...base, ownerId: other.owner.id}),
+    {status: 'unavailable'},
+  )
+})
+
+test('passkeyCeremony validates trusted AUTH_URL origin and fails closed when malformed', async () => {
+  const f = await fixture()
+  const prevAuthUrl = process.env.AUTH_URL
+  const prevEnrollment = process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
+  try {
+    process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED = 'true'
+    process.env.AUTH_URL = 'https://notes.example/callback'
+    const proxyAccepted = await passkeyCeremony(
+      f.owner.id,
+      'https://notes.example',
+      {operation: 'register-options', vaultId: f.setup.vaultId},
+      db,
+    )
+    assert.equal(proxyAccepted.status, 'success')
+    assert.equal(
+      (proxyAccepted as {options?: {rp?: {id?: string}}}).options?.rp?.id,
+      'notes.example',
+    )
+    assert.deepEqual(
+      await passkeyCeremony(
+        f.owner.id,
+        'http://127.0.0.1:3000',
+        {operation: 'register-options', vaultId: f.setup.vaultId},
+        db,
+      ),
+      {status: 'unavailable'},
+    )
+    process.env.AUTH_URL = 'not-a-url'
+    assert.deepEqual(
+      await passkeyCeremony(
+        f.owner.id,
+        'https://notes.example',
+        {operation: 'register-options', vaultId: f.setup.vaultId},
+        db,
+      ),
+      {status: 'unavailable'},
+    )
+    process.env.AUTH_URL = 'file:///etc/passwd'
+    assert.deepEqual(
+      await passkeyCeremony(
+        f.owner.id,
+        'null',
+        {operation: 'register-options', vaultId: f.setup.vaultId},
+        db,
+      ),
+      {status: 'unavailable'},
+    )
+  } finally {
+    if (prevAuthUrl === undefined) delete process.env.AUTH_URL
+    else process.env.AUTH_URL = prevAuthUrl
+    if (prevEnrollment === undefined)
+      delete process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
+    else process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED = prevEnrollment
+  }
 })
 test('closed enrollment preserves primary and recovery access to saved notes', async () => {
   const f = await fixture(),

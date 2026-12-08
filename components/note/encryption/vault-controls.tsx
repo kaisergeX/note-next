@@ -93,7 +93,10 @@ type VaultControlsProps = {
   details?: boolean
   /** Drop the surrounding card when the controls sit inside a dialog. */
   bare?: boolean
-  onRefresh: (requireOnline?: boolean) => Promise<ConfirmedVault | null>
+  onRefresh: (
+    requireOnline?: boolean,
+    validate?: (vault: ConfirmedVault | null) => void | Promise<void>,
+  ) => Promise<ConfirmedVault | null>
   onActivated?: () => void
   /** Increment to move focus to the unlock controls after a locked note. */
   focusRequest?: number
@@ -120,11 +123,12 @@ export const VaultControls = forwardRef<
   const [candidate, setCandidate] = useState<VaultCandidate | null>(null)
   // SSR-safe: both server and first client render assume no passkey support;
   // the probe below upgrades capable devices right after hydration.
-  const [passkeyCapable, setPasskeyCapable] = useState(false)
+  const [passkeyCapable, setPasskeyCapable] = useState<boolean | null>(null)
   const [phrase, setPhrase] = useState(''),
     [kit, setKit] = useState(''),
     [entry, setEntry] = useState('')
   const [recovery, setRecovery] = useState(false),
+    [replaceAuth, setReplaceAuth] = useState<'primary' | 'recovery'>('primary'),
     [reveal, setReveal] = useState(false),
     [setupReveal, setSetupReveal] = useState(false)
   // reveal/setupReveal are shared across secret fields; safe while only one
@@ -182,6 +186,7 @@ export const VaultControls = forwardRef<
       openCredentials() {
         if (active && details && !busy) {
           setRecovery(false)
+          setReplaceAuth('primary')
           setCredentialsOpen(true)
         }
       },
@@ -223,6 +228,8 @@ export const VaultControls = forwardRef<
       setKit('')
       setReveal(false)
       setSetupReveal(false)
+      setRecovery(false)
+      setReplaceAuth('primary')
       setAtVerify(false)
       setCopyState('idle')
       try {
@@ -282,6 +289,7 @@ export const VaultControls = forwardRef<
       setReveal(false)
       setSetupReveal(false)
       setRecovery(false)
+      setReplaceAuth('primary')
       setCopyState('idle')
     }
     document.addEventListener('visibilitychange', clear)
@@ -297,12 +305,21 @@ export const VaultControls = forwardRef<
   }, [ownerId, storageKey, t])
   useEffect(() => {
     let disposed = false
+    let settled = false
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
     const probe =
       window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.()
     const decide = (capable: boolean) => {
-      if (!disposed) setPasskeyCapable(capable)
+      if (disposed || settled) return
+      settled = true
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = null
+      }
+      setPasskeyCapable(capable)
     }
     if (probe) {
+      fallbackTimer = setTimeout(() => decide(false), 1500)
       probe
         .then((available) => decide(Boolean(available)))
         .catch(() => decide(false))
@@ -311,6 +328,7 @@ export const VaultControls = forwardRef<
     }
     return () => {
       disposed = true
+      if (fallbackTimer) clearTimeout(fallbackTimer)
     }
   }, [])
   // The heading focus runs before the action-focus effects, so a requested
@@ -334,11 +352,17 @@ export const VaultControls = forwardRef<
     previousStage.current = setupStage
   }, [setupStage])
   useEffect(() => {
-    if (!focusSetupAction.current || busy || document.hidden) return
+    if (
+      !focusSetupAction.current ||
+      busy ||
+      document.hidden ||
+      (!candidate && passkeyCapable === null)
+    )
+      return
     focusSetupAction.current = false
     const button = candidate ? restartButton : setupPrimaryButton
     button.current?.focus()
-  }, [busy, candidate])
+  }, [busy, candidate, passkeyCapable])
   useEffect(() => {
     const target = verifyFocus.current
     if (!target || busy || document.hidden) return
@@ -448,7 +472,10 @@ export const VaultControls = forwardRef<
       // Hand focus to the next step: the recovery entry or activation.
       verifyFocus.current = purpose === 'primary' ? 'entry' : 'activate'
     })
-  function matchesSetup(current: ConfirmedVault, candidate: VaultCandidate) {
+  function inspectSetup(
+    current: ConfirmedVault,
+    candidate: VaultCandidate,
+  ): 'exact' | 'rotated' | 'competing' {
     const vaultId = canonicalIdSchema.parse(current.id)
     const setupId = canonicalIdSchema.parse(current.setupId)
     const primary = vaultWrapperSchema.parse(current.primaryWrapper)
@@ -477,22 +504,73 @@ export const VaultControls = forwardRef<
       ? authorizationSchema.parse(candidate.authorization)
       : null
     if (vaultId !== candidate.vaultId && setupId !== candidate.setupId)
-      return false
-    // A signed replacement accepted after this setup moves lastOperationId and
-    // legitimately changes the primary wrapper. An unexplained primary change
-    // while the vault still sits on this setup's operation is a substitution.
-    const rotated = current.lastOperationId !== candidate.setupId
-    // A known setup with missing or inconsistent pinned fields can be retried.
+      return 'competing'
     if (
       vaultId !== candidate.vaultId ||
       setupId !== candidate.setupId ||
       JSON.stringify(recovery) !==
         JSON.stringify(vaultWrapperSchema.parse(candidate.recoveryWrapper)) ||
-      (!rotated &&
-        JSON.stringify(primary) !==
-          JSON.stringify(vaultWrapperSchema.parse(candidate.primaryWrapper))) ||
       JSON.stringify(installedAuthorization) !==
         JSON.stringify(savedAuthorization)
+    )
+      throw new Error('Unconfirmed setup identity')
+    const samePrimary =
+      JSON.stringify(primary) ===
+      JSON.stringify(vaultWrapperSchema.parse(candidate.primaryWrapper))
+    if (samePrimary) return 'exact'
+    // A signed replacement accepted after this setup moves lastOperationId and
+    // legitimately changes the primary wrapper. Verify the receipt before
+    // treating a changed primary as an authorized rotation.
+    if (current.lastOperationId === candidate.setupId)
+      throw new Error('Unconfirmed setup identity')
+    return 'rotated'
+  }
+  // Verifies server-side receipt consistency for a rotated primary wrapper
+  // (operationId, appliedRevision, and primaryWrapper match). Receipts do not
+  // carry the original ECDSA signature, so a hostile server could forge a
+  // receipt; any substituted wrapper still fails visibly at unlock.
+  async function verifySetupMatch(
+    current: ConfirmedVault,
+    candidate: VaultCandidate,
+    version: number,
+  ): Promise<boolean> {
+    const inspection = inspectSetup(current, candidate)
+    if (inspection === 'competing') return false
+    if (inspection === 'exact') return true
+    const operationId = canonicalIdSchema.parse(current.lastOperationId)
+    const revision = canonicalIdSchema.parse(current.revision)
+    const response = await fetch(
+      '/api/note-vault?operationId=' + encodeURIComponent(operationId),
+      {cache: 'no-store'},
+    )
+    if (!response.ok) throw new Error('Unconfirmed setup identity')
+    const result = (await response.json()) as {
+      status: string
+      vault: ConfirmedVault | null
+      receipt: unknown
+    }
+    check(version)
+    if (
+      result.status !== 'success' ||
+      !result.vault ||
+      result.vault.ownerId !== ownerId ||
+      result.vault.id !== current.id ||
+      result.vault.revision !== revision ||
+      result.vault.lastOperationId !== operationId ||
+      JSON.stringify(vaultWrapperSchema.parse(result.vault.primaryWrapper)) !==
+        JSON.stringify(vaultWrapperSchema.parse(current.primaryWrapper))
+    )
+      throw new Error('Unconfirmed setup identity')
+    const receipt = z
+      .strictObject({
+        operationId: canonicalIdSchema,
+        intentDigest: z.string(),
+        appliedRevision: canonicalIdSchema,
+      })
+      .parse(result.receipt)
+    if (
+      receipt.operationId !== operationId ||
+      receipt.appliedRevision !== revision
     )
       throw new Error('Unconfirmed setup identity')
     return true
@@ -557,13 +635,18 @@ export const VaultControls = forwardRef<
         !result.vault
       )
         throw new Error('Unconfirmed setup')
-      const sameSetup = matchesSetup(result.vault, pending)
+      const sameSetup = await verifySetupMatch(result.vault, pending, version)
       if (result.status === 'success' && !sameSetup)
         throw new Error('Invalid setup acknowledgement')
-      const current = await onRefresh(true)
+      const current = await onRefresh(true, async (fetched) => {
+        if (
+          !fetched ||
+          (await verifySetupMatch(fetched, pending, version)) !== sameSetup
+        )
+          throw new Error('Unconfirmed setup')
+      })
       check(version)
-      if (!current || matchesSetup(current, pending) !== sameSetup)
-        throw new Error('Unconfirmed setup')
+      if (!current) throw new Error('Unconfirmed setup')
       const confirmedMessage =
         candidate.submitted || result.status === 'conflict'
           ? 'reconciled'
@@ -639,6 +722,7 @@ export const VaultControls = forwardRef<
     setSignedReplacement(null)
     if (isCurrent && fresh) {
       setRecovery(false)
+      setReplaceAuth('primary')
       setReveal(false)
       replacementFocus.current = 'unlock'
       setMessage(t('replacementChanged'))
@@ -690,7 +774,10 @@ export const VaultControls = forwardRef<
     }
     await reconcileSigned(request, version, fresh)
   }
-  const beginReplacement = (method: 'passphrase' | 'passkey') =>
+  const beginReplacement = (
+    method: 'passphrase' | 'passkey',
+    authMethod: 'primary' | 'recovery',
+  ) =>
     run(async (version) => {
       if (
         !vault ||
@@ -700,7 +787,7 @@ export const VaultControls = forwardRef<
       )
         return
       const authorization = authorizationSchema.parse(vault.authorization)
-      const raw = await rawUnlock('primary')
+      const raw = await rawUnlock(authMethod)
       try {
         check(version)
         const created = await createReplacementCandidate(
@@ -749,6 +836,20 @@ export const VaultControls = forwardRef<
         await reconcileSigned(signedReplacement, version)
         return
       }
+      if (!replacement && candidate) {
+        let setupMatch = false
+        const current = await onRefresh(true, async (fetched) => {
+          if (fetched)
+            setupMatch = await verifySetupMatch(fetched, candidate, version)
+        })
+        check(version)
+        if (!current) {
+          setMessage(t('retrySameSetup'))
+          return
+        }
+        finishSetup(setupMatch ? 'reconciled' : 'lostSetup')
+        return
+      }
       const current = await onRefresh(true)
       check(version)
       if (!current) {
@@ -765,10 +866,6 @@ export const VaultControls = forwardRef<
         sessionStorage.removeItem(storageKey + ':replacement')
         setReplacement(null)
         setMessage(t(isCurrent ? 'replacementActive' : 'replacementInactive'))
-      } else if (candidate) {
-        finishSetup(
-          matchesSetup(current, candidate) ? 'reconciled' : 'lostSetup',
-        )
       }
     })
   async function rawUnlock(method: 'primary' | 'recovery') {
@@ -913,10 +1010,11 @@ export const VaultControls = forwardRef<
                 <>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <Button
+                      key="setup-passkey"
                       ref={setupPrimaryButton}
                       size="lg"
                       loading={starting === 'passkey'}
-                      disabled={busy}
+                      disabled={busy || passkeyCapable === null}
                       onClick={() => void start('passkey')}
                     >
                       {starting === 'passkey' ? null : (
@@ -925,8 +1023,9 @@ export const VaultControls = forwardRef<
                       {t('setupPasskey')}
                     </Button>
                     <Button
+                      key="setup-passphrase"
                       variant="link"
-                      disabled={busy}
+                      disabled={busy || passkeyCapable === null}
                       onClick={() => void start('passphrase')}
                     >
                       {t('setup')}
@@ -940,10 +1039,11 @@ export const VaultControls = forwardRef<
                 <>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <Button
+                      key="setup-passphrase"
                       ref={setupPrimaryButton}
                       size="lg"
                       loading={starting === 'passphrase'}
-                      disabled={busy}
+                      disabled={busy || passkeyCapable === null}
                       onClick={() => void start('passphrase')}
                     >
                       {starting === 'passphrase' ? null : (
@@ -952,16 +1052,19 @@ export const VaultControls = forwardRef<
                       {t('setup')}
                     </Button>
                     <Button
+                      key="setup-passkey"
                       variant="link"
-                      disabled={busy}
+                      disabled={busy || passkeyCapable === null}
                       onClick={() => void start('passkey')}
                     >
                       {t('setupPasskey')}
                     </Button>
                   </div>
-                  <p className="text-ink-muted mt-3 text-xs">
-                    {t('passkeyUnavailable')}
-                  </p>
+                  {passkeyCapable === false ? (
+                    <p className="text-ink-muted mt-3 text-xs">
+                      {t('passkeyUnavailable')}
+                    </p>
+                  ) : null}
                 </>
               )}
               <div className="border-hairline mt-6 border-t pt-1">
@@ -1383,23 +1486,6 @@ export const VaultControls = forwardRef<
       </div>
     </section>
   )
-  const unlockPanel = !active ? (
-    bare ? (
-      <div className="mx-auto flex w-full max-w-sm flex-col gap-4">
-        <div className="mx-auto w-full max-w-40 [&>div]:md:!min-h-0">
-          <SetupScene stage="verify" method={unlockMethod} />
-        </div>
-        {unlockForm}
-      </div>
-    ) : (
-      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 md:grid-cols-2">
-        <div className="[&>div]:md:!order-none [&>div]:md:!col-start-auto [&>div]:md:!row-span-1 [&>div]:md:!row-start-auto [&>div]:md:!min-h-0">
-          <SetupScene stage="verify" method={unlockMethod} />
-        </div>
-        <div className="mx-auto w-full max-w-md">{unlockForm}</div>
-      </div>
-    )
-  ) : null
   const pendingBlock = signedReplacement ? (
     <div className="space-y-2">
       <p className="text-sm">{t('replacementPending')}</p>
@@ -1449,6 +1535,30 @@ export const VaultControls = forwardRef<
         {t('reconcile')}
       </Button>
     </div>
+  ) : null
+  const unlockPanel = !active ? (
+    bare ? (
+      <div className="mx-auto flex w-full max-w-sm flex-col gap-4">
+        <div className="mx-auto w-full max-w-40 [&>div]:md:!min-h-0">
+          <SetupScene stage="verify" method={unlockMethod} />
+        </div>
+        {unlockForm}
+      </div>
+    ) : (
+      <div className="mx-auto grid w-full max-w-5xl grid-cols-1 items-center gap-8 md:grid-cols-2">
+        <div className="[&>div]:md:!order-none [&>div]:md:!col-start-auto [&>div]:md:!row-span-1 [&>div]:md:!row-start-auto [&>div]:md:!min-h-0">
+          <SetupScene stage="verify" method={unlockMethod} />
+        </div>
+        <div className="mx-auto w-full max-w-md space-y-4">
+          {unlockForm}
+          {details && pendingBlock ? (
+            <div className="border-hairline border-t pt-4 text-sm">
+              {pendingBlock}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    )
   ) : null
   const draftBlock = replacementDraft ? (
     <div className="border-hairline space-y-3 rounded-lg border p-4">
@@ -1516,6 +1626,7 @@ export const VaultControls = forwardRef<
       </div>
     </div>
   ) : null
+  const replaceNeedsSecret = replaceAuth === 'recovery' || purpose !== 'passkey'
   const credentialContent =
     details && active ? (
       <div className="space-y-4 text-sm">
@@ -1527,9 +1638,15 @@ export const VaultControls = forwardRef<
             {replacementOpen && !signedReplacement ? (
               <div className="space-y-3">
                 <p className="text-ink-muted text-sm">{t('replacementHelp')}</p>
-                {purpose !== 'passkey' ? (
+                {replaceNeedsSecret ? (
                   <div className="space-y-2">
-                    <span className="block">{t('passphrase')}</span>
+                    <span className="block">
+                      {t(
+                        replaceAuth === 'recovery'
+                          ? 'recoveryKey'
+                          : 'passphrase',
+                      )}
+                    </span>
                     <div className={secretFieldClass}>
                       <Input
                         ref={credentialEntry}
@@ -1537,7 +1654,11 @@ export const VaultControls = forwardRef<
                         type={reveal ? 'text' : 'password'}
                         value={entry}
                         onChange={(event) => setEntry(event.target.value)}
-                        aria-label={t('passphrase')}
+                        aria-label={t(
+                          replaceAuth === 'recovery'
+                            ? 'recoveryKey'
+                            : 'passphrase',
+                        )}
                         className={cn('pr-11', secretInputClass)}
                       />
                       <Button
@@ -1564,8 +1685,10 @@ export const VaultControls = forwardRef<
                     ref={replacePassphraseButton}
                     variant="secondary"
                     loading={busy}
-                    disabled={!entry && (recovery || purpose !== 'passkey')}
-                    onClick={() => void beginReplacement('passphrase')}
+                    disabled={busy || (replaceNeedsSecret && !entry)}
+                    onClick={() =>
+                      void beginReplacement('passphrase', replaceAuth)
+                    }
                   >
                     {t('replacePassphrase')}
                   </Button>
@@ -1573,10 +1696,31 @@ export const VaultControls = forwardRef<
                     ref={replacePasskeyButton}
                     variant="secondary"
                     loading={busy}
-                    disabled={!entry && (recovery || purpose !== 'passkey')}
-                    onClick={() => void beginReplacement('passkey')}
+                    disabled={busy || (replaceNeedsSecret && !entry)}
+                    onClick={() =>
+                      void beginReplacement('passkey', replaceAuth)
+                    }
                   >
                     {t('replacePasskey')}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setReplaceAuth(
+                        replaceAuth === 'recovery' ? 'primary' : 'recovery',
+                      )
+                      setReveal(false)
+                      setEntry('')
+                    }}
+                  >
+                    {t(
+                      replaceAuth === 'recovery'
+                        ? purpose === 'passkey'
+                          ? 'usePasskey'
+                          : 'usePassphrase'
+                        : 'useRecovery',
+                    )}
                   </Button>
                 </div>
               </div>
@@ -1587,6 +1731,7 @@ export const VaultControls = forwardRef<
         ) : null}
       </div>
     ) : null
+  const dialogMessagesVisible = Boolean(details && credentialsOpen && active)
   const credentialDialog = details ? (
     <Dialog
       ref={credentialsDialog}
@@ -1639,13 +1784,14 @@ export const VaultControls = forwardRef<
           </Button>
         </div>
         {credentialContent}
+        {dialogMessagesVisible ? messages : null}
       </div>
     </Dialog>
   ) : null
   return (
     <>
       {unlockPanel}
-      {messages}
+      {dialogMessagesVisible ? null : messages}
       {credentialDialog}
     </>
   )

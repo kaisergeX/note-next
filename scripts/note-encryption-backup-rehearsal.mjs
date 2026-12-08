@@ -199,10 +199,9 @@ try {
   await field(page, e.body).fill(body)
   await button(page, e.save).click()
   console.log('Backup rehearsal: source note save submitted')
-  await expect(
-    page.getByRole('status').filter({hasText: e.synced}),
-  ).toBeVisible({timeout: 30000})
-  await button(page, v.lock).click()
+  await expect(button(page, e.synced)).toBeVisible({timeout: 30000})
+  await button(page, e.close).click()
+  await button(page, v.credentialSettings).click()
   await page.getByLabel(v.passphrase, {exact: true}).fill(phrase)
   await button(page, v.replacePassphrase).click()
   const changedPhrase = await page.locator('p.font-mono').first().innerText()
@@ -220,6 +219,8 @@ try {
   await expect(
     page.getByRole('status').filter({hasText: v.replacementChanged}),
   ).toBeVisible()
+  await button(page, e.close).click()
+  await button(page, v.lock).click()
   acceptedRequest = changed.postDataJSON()
   const captured = await snapshot(source)
   sourceVault = captured.vault
@@ -281,6 +282,8 @@ try {
     exactRetry.receipt.appliedRevision,
     sourceReceipts[0].applied_revision,
   )
+  await button(fresh, v.credentialSettings).click()
+  await button(fresh, v.useRecovery).click()
   await fresh.getByLabel(v.recoveryKey, {exact: true}).fill(kit)
   await button(fresh, v.replacePassphrase).click()
   const recoveredPhrase = await fresh.locator('p.font-mono').first().innerText()
@@ -291,6 +294,7 @@ try {
   await expect(
     fresh.getByRole('status').filter({hasText: v.replacementChanged}),
   ).toBeVisible()
+  await button(fresh, e.close).click()
   const recoveredState = await snapshot(restored)
   assert.deepEqual(
     recoveredState.vault.authorization,
@@ -311,9 +315,8 @@ try {
   await expect(field(fresh, e.body)).toHaveText(body)
   await field(fresh, e.body).fill(body + ' after restore')
   await button(fresh, e.save).click()
-  await expect(
-    fresh.getByRole('status').filter({hasText: e.synced}),
-  ).toBeVisible({timeout: 30000})
+  await expect(button(fresh, e.synced)).toBeVisible({timeout: 30000})
+  await button(fresh, e.close).click()
   await button(fresh, v.lock).click()
   await expect(field(fresh, e.body)).toHaveCount(0)
   console.log(

@@ -1,7 +1,15 @@
 import {randomUUID} from 'node:crypto'
 import {test, expect} from './fixtures'
 import type {Page} from '@playwright/test'
+import postgres from 'postgres'
 import messages from '../../dictionaries/en.json' with {type: 'json'}
+import {createVaultCandidate} from '../../lib/notes/encryption/candidate'
+import {
+  generateRoot,
+  importRoot,
+  sealNote,
+} from '../../lib/notes/encryption/crypto'
+import {prepareEncryptedWrite} from '../../lib/notes/encryption/sync'
 
 const vault = messages.note.vault
 const editor = messages.note.encryptedEditor
@@ -171,4 +179,229 @@ test('encrypted collection card menu moves a saved note to Trash', async ({
   await expect(
     page.getByText(encrypted.lockedNote, {exact: true}).first(),
   ).toBeVisible()
+})
+
+test('ordinary collection Encrypted filter excludes ordinary drafts, paginates, and gates search scope', async ({
+  page,
+  noteApp,
+}) => {
+  test.setTimeout(120_000)
+  if (process.env.NOTES_CLOSED_ENROLLMENT_ORIGIN) {
+    const closedOrigin = new URL(process.env.NOTES_CLOSED_ENROLLMENT_ORIGIN)
+      .origin
+    await page.goto(`${closedOrigin}/en/eton`)
+    await expect(
+      page.getByRole('button', {name: noteTexts.search.label, exact: true}),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('paragraph').filter({hasText: noteTexts.search.scope}),
+    ).toHaveCount(0)
+    await expect(
+      page.getByRole('link', {
+        name: noteTexts.collections.encrypted,
+        exact: true,
+      }),
+    ).toHaveCount(0)
+  }
+
+  const ordinary = await noteApp.create()
+  await page.goto(`/en/full/eton/${ordinary.id}`)
+  const body = page.getByRole('textbox', {
+    name: noteTexts.editor.body,
+    exact: true,
+  })
+  await expect(body).toBeVisible()
+  if (!(await body.isEditable()))
+    await page
+      .getByRole('button', {name: noteTexts.editor.edit, exact: true})
+      .click()
+  await page.route('**/api/note/sync', (route) => route.abort('failed'))
+  await body.fill('Ordinary unsynced draft')
+  await expect(
+    page.getByRole('button', {name: noteTexts.recovery.retry, exact: true}),
+  ).toBeVisible()
+  await page.goto('/en/eton')
+  await expect(
+    page.getByRole('paragraph').filter({hasText: noteTexts.search.scope}),
+  ).toBeVisible()
+  await expect(
+    page
+      .getByRole('group', {name: noteTexts.recovery.filterNotes, exact: true})
+      .getByRole('button', {name: new RegExp(noteTexts.collections.encrypted)}),
+  ).toHaveCount(0)
+  await page.unroute('**/api/note/sync')
+
+  const older = `E2EE-PAGE2-${randomUUID()}`
+  const newer = `E2EE-PAGE1-${randomUUID()}`
+  await enroll(page)
+  const createEncrypted = async (label: string) => {
+    await page
+      .getByRole('button', {name: encrypted.create, exact: true})
+      .click()
+    await page
+      .getByRole('textbox', {name: editor.title, exact: true})
+      .fill(label)
+    await page
+      .getByRole('textbox', {name: editor.body, exact: true})
+      .fill(`Body ${label}`)
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        response.url().includes('/api/note-encryption/'),
+    )
+    await page.getByRole('button', {name: editor.save, exact: true}).click()
+    const response = await sent
+    await expect(
+      page.getByRole('button', {name: editor.synced, exact: true}),
+    ).toBeVisible()
+    await page.getByRole('button', {name: editor.close, exact: true}).click()
+    return new URL(response.url()).pathname.split('/').at(-1)!
+  }
+  await createEncrypted(older)
+  await noteApp.createMany(26)
+  const newerId = await createEncrypted(newer)
+  const sql = postgres(process.env.DATABASE_URL!, {max: 1})
+  try {
+    await sql`
+      update notes set created_at = '2031-01-01T00:00:00Z'::timestamptz
+      where id = ${newerId} and author_id = ${noteApp.ownerId}
+    `
+  } finally {
+    await sql.end()
+  }
+
+  await page.goto('/en/eton')
+  const filterGroup = page.getByRole('group', {
+    name: noteTexts.recovery.filterNotes,
+    exact: true,
+  })
+  const encryptedButton = filterGroup.getByRole('button', {
+    name: new RegExp(`^${noteTexts.collections.encrypted}\\s+1$`),
+  })
+  await expect(encryptedButton).toBeVisible()
+  await expect(page.getByText(/Paginated note /).first()).toBeVisible()
+  await encryptedButton.click()
+  await expect(page.getByText(/Paginated note /)).toHaveCount(0)
+  await expect(page.getByText('Browser regression note')).toHaveCount(0)
+  // Pagination under the Encrypted filter loads page 2 with the second encrypted note.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await expect(
+    filterGroup.getByRole('button', {
+      name: new RegExp(`^${noteTexts.collections.encrypted}\\s+2$`),
+    }),
+  ).toBeVisible()
+  await expect(page.getByText(encrypted.lockedNote, {exact: true})).toHaveCount(
+    2,
+  )
+})
+
+test('encrypted header route validates calendar cursors and paginates 51 tied rows cleanly', async ({
+  page,
+  noteApp,
+}) => {
+  test.setTimeout(120_000)
+  const origin = new URL(process.env.NOTES_TEST_ORIGIN!).origin
+  const headers = {
+    origin,
+    'Content-Type': 'application/json',
+    'x-note-encryption-protocol': '1',
+  }
+  const setupCandidate = await createVaultCandidate(
+    noteApp.ownerId,
+    'passphrase',
+  )
+  const setupRes = await page.request.post('/api/note-vault', {
+    headers,
+    data: {
+      setupId: setupCandidate.candidate.setupId,
+      vaultId: setupCandidate.candidate.vaultId,
+      primaryWrapper: setupCandidate.candidate.primaryWrapper,
+      recoveryWrapper: setupCandidate.candidate.recoveryWrapper,
+      authorizationVersion: 1,
+      authorization: setupCandidate.candidate.authorization,
+    },
+  })
+  expect(setupRes.ok()).toBe(true)
+  expect((await setupRes.json()).status).toBe('success')
+
+  const root = await importRoot(generateRoot())
+  const noteIds = Array.from({length: 51}, () => randomUUID())
+  await Promise.all(
+    noteIds.map(async (noteId, index) => {
+      const payload = await sealNote(
+        root,
+        noteApp.ownerId,
+        {
+          vaultId: setupCandidate.candidate.vaultId,
+          noteId,
+          contentId: randomUUID(),
+        },
+        {title: `<p>Note ${index}</p>`, content: '<p>Body</p>'},
+      )
+      const res = await page.request.put(`/api/note-encryption/${noteId}`, {
+        headers,
+        data: JSON.parse(prepareEncryptedWrite(payload, null, null)),
+      })
+      expect(res.ok()).toBe(true)
+    }),
+  )
+
+  const sql = postgres(process.env.DATABASE_URL!, {max: 1})
+  try {
+    const sorted = [...noteIds].sort()
+    const tied = sorted.slice(0, 3)
+    const newer = sorted.slice(3)
+    for (const [index, id] of newer.entries())
+      await sql`
+        update notes set created_at = ${new Date(Date.UTC(2026, 6, 2, 0, 0, index)).toISOString()}::timestamptz
+        where id = ${id} and author_id = ${noteApp.ownerId}
+      `
+    for (const id of tied)
+      await sql`
+        update notes set created_at = '2026-07-01T12:00:00.654321Z'::timestamptz
+        where id = ${id} and author_id = ${noteApp.ownerId}
+      `
+  } finally {
+    await sql.end()
+  }
+
+  for (const invalidCursor of [
+    '',
+    'not-a-cursor',
+    `2026-02-30T00:00:00.000000Z|${noteIds[0]}`,
+    `2025-02-29T00:00:00.000000Z|${noteIds[0]}`,
+  ]) {
+    const res = await page.request.get(
+      `/api/note-encryption?before=${encodeURIComponent(invalidCursor)}`,
+    )
+    expect(res.status()).toBe(400)
+    expect(await res.json()).toEqual({status: 'invalid_input'})
+  }
+
+  const page1 = await page.request.get('/api/note-encryption')
+  expect(page1.status()).toBe(200)
+  const body1 = (await page1.json()) as {
+    status: string
+    notes: {id: string}[]
+    nextCursor: string | null
+  }
+  expect(body1.status).toBe('success')
+  expect(body1.notes).toHaveLength(50)
+  expect(body1.nextCursor).toBeTruthy()
+
+  const page2 = await page.request.get(
+    `/api/note-encryption?before=${encodeURIComponent(body1.nextCursor!)}`,
+  )
+  expect(page2.status()).toBe(200)
+  const body2 = (await page2.json()) as {
+    status: string
+    notes: {id: string}[]
+    nextCursor: string | null
+  }
+  expect(body2.status).toBe('success')
+  expect(body2.notes).toHaveLength(1)
+  expect(body2.nextCursor).toBeNull()
+  const collected = [...body1.notes, ...body2.notes].map((row) => row.id)
+  expect(new Set(collected).size).toBe(51)
+  expect(body2.notes[0].id).toBe([...noteIds].sort()[0])
 })

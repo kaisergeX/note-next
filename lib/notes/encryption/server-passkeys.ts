@@ -69,19 +69,79 @@ const schema = z.discriminatedUnion('operation', [
     response: assertion,
   }),
 ])
+type PasskeyDb = Pick<typeof db, 'insert' | 'select'>
+export async function persistPasskeyCredential(
+  tx: PasskeyDb,
+  params: {
+    credentialId: string
+    ownerId: string
+    vaultId: string
+    rpId: string
+    publicKey: string
+    counter: number
+    transports: string[]
+  },
+) {
+  const inserted = await tx
+    .insert(credentials)
+    .values({
+      credentialId: params.credentialId,
+      ownerId: params.ownerId,
+      vaultId: params.vaultId,
+      rpId: params.rpId,
+      publicKey: params.publicKey,
+      counter: params.counter,
+      transports: params.transports,
+      provisionalExpiresAt: sql`now() + interval '24 hours'`,
+    })
+    .onConflictDoNothing()
+    .returning({credentialId: credentials.credentialId})
+  if (inserted.length)
+    return {status: 'success' as const, credentialId: params.credentialId}
+  const [stored] = await tx
+    .select({
+      credentialId: credentials.credentialId,
+      publicKey: credentials.publicKey,
+    })
+    .from(credentials)
+    .where(
+      and(
+        eq(credentials.ownerId, params.ownerId),
+        eq(credentials.credentialId, params.credentialId),
+        eq(credentials.vaultId, params.vaultId),
+        eq(credentials.rpId, params.rpId),
+      ),
+    )
+    .limit(1)
+  return stored && stored.publicKey === params.publicKey
+    ? {status: 'success' as const, credentialId: params.credentialId}
+    : {status: 'unavailable' as const}
+}
 export async function passkeyCeremony(
   ownerId: string,
   origin: string,
   input: unknown,
+  database: typeof db = db,
 ) {
   const parsed = schema.safeParse(input)
   if (!parsed.success) return {status: 'invalid_input'}
   const v = parsed.data
   // Configuration is authoritative; never infer relying-party trust from Host.
-  if (!process.env.AUTH_URL || new URL(process.env.AUTH_URL).origin !== origin)
+  const configured = process.env.AUTH_URL?.trim()
+  if (!configured) return {status: 'unavailable'}
+  let trusted: URL
+  try {
+    trusted = new URL(configured)
+  } catch {
     return {status: 'unavailable'}
-  const rpID = new URL(process.env.AUTH_URL).hostname
-  return db.transaction(async (tx) => {
+  }
+  if (
+    (trusted.protocol !== 'http:' && trusted.protocol !== 'https:') ||
+    trusted.origin !== origin
+  )
+    return {status: 'unavailable'}
+  const rpID = trusted.hostname
+  return database.transaction(async (tx) => {
     const [user] = await tx
       .select({id: usersTable.id})
       .from(usersTable)
@@ -228,9 +288,10 @@ export async function passkeyCeremony(
       if (vault && vault.id !== challenge.vaultId)
         return {status: 'invalid_input'}
     }
-    try {
-      if (v.operation === 'register-verify') {
-        const verified = await verifyRegistrationResponse({
+    if (v.operation === 'register-verify') {
+      let verified
+      try {
+        verified = await verifyRegistrationResponse({
           response: v.response as RegistrationResponseJSON,
           expectedChallenge: challenge.challenge,
           expectedOrigin: origin,
@@ -238,52 +299,38 @@ export async function passkeyCeremony(
           requireUserVerification: true,
           supportedAlgorithmIDs: [-7, -257],
         })
-        if (!verified.verified || !verified.registrationInfo)
-          return {status: 'invalid_input'}
-        const c = verified.registrationInfo.credential
-        await tx
-          .insert(credentials)
-          .values({
-            credentialId: c.id,
-            ownerId,
-            vaultId: challenge.vaultId,
-            rpId: rpID,
-            publicKey: encodeBase64url(c.publicKey),
-            counter: c.counter,
-            transports: c.transports ?? [],
-            provisionalExpiresAt: sql`now() + interval '24 hours'`,
-          })
-          .onConflictDoNothing()
-        const [stored] = await tx
-          .select({credentialId: credentials.credentialId})
-          .from(credentials)
-          .where(
-            and(
-              eq(credentials.ownerId, ownerId),
-              eq(credentials.credentialId, c.id),
-              eq(credentials.vaultId, challenge.vaultId),
-              eq(credentials.rpId, rpID),
-            ),
-          )
-          .limit(1)
-        return stored
-          ? {status: 'success', credentialId: c.id}
-          : {status: 'unavailable'}
-      }
-      if (challenge.credentialId !== v.response.id)
+      } catch {
         return {status: 'invalid_input'}
-      const [credential] = await tx
-        .select()
-        .from(credentials)
-        .where(
-          and(
-            eq(credentials.ownerId, ownerId),
-            eq(credentials.credentialId, v.response.id),
-            eq(credentials.vaultId, challenge.vaultId),
-          ),
-        )
-      if (!credential) return {status: 'invalid_input'}
-      const verified = await verifyAuthenticationResponse({
+      }
+      if (!verified.verified || !verified.registrationInfo)
+        return {status: 'invalid_input'}
+      const c = verified.registrationInfo.credential
+      return persistPasskeyCredential(tx, {
+        credentialId: c.id,
+        ownerId,
+        vaultId: challenge.vaultId,
+        rpId: rpID,
+        publicKey: encodeBase64url(c.publicKey),
+        counter: c.counter,
+        transports: c.transports ?? [],
+      })
+    }
+    if (challenge.credentialId !== v.response.id)
+      return {status: 'invalid_input'}
+    const [credential] = await tx
+      .select()
+      .from(credentials)
+      .where(
+        and(
+          eq(credentials.ownerId, ownerId),
+          eq(credentials.credentialId, v.response.id),
+          eq(credentials.vaultId, challenge.vaultId),
+        ),
+      )
+    if (!credential) return {status: 'invalid_input'}
+    let verified
+    try {
+      verified = await verifyAuthenticationResponse({
         response: v.response as AuthenticationResponseJSON,
         expectedChallenge: challenge.challenge,
         expectedOrigin: origin,
@@ -295,17 +342,17 @@ export async function passkeyCeremony(
           counter: credential.counter,
         },
       })
-      if (!verified.verified) return {status: 'invalid_input'}
-      await tx
-        .update(credentials)
-        .set({
-          counter: verified.authenticationInfo.newCounter,
-          verifiedAt: new Date(),
-        })
-        .where(eq(credentials.credentialId, credential.credentialId))
-      return {status: 'success', credentialId: credential.credentialId}
     } catch {
       return {status: 'invalid_input'}
     }
+    if (!verified.verified) return {status: 'invalid_input'}
+    await tx
+      .update(credentials)
+      .set({
+        counter: verified.authenticationInfo.newCounter,
+        verifiedAt: new Date(),
+      })
+      .where(eq(credentials.credentialId, credential.credentialId))
+    return {status: 'success', credentialId: credential.credentialId}
   })
 }

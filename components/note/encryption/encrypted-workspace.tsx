@@ -45,13 +45,13 @@ import {isMobileNoteView} from '~/lib/notes/mobile'
 import {useRouter} from '~/i18n/navigation'
 import {
   canonicalIdSchema,
-  vaultWrapperSchema,
   type SealedEnvelope,
 } from '~/lib/notes/encryption/protocol'
 import {
   cacheConfirmedVault,
   getCachedVault,
   listEncryptedRecovery,
+  parseConfirmedVault,
   type RecoveryHeader,
 } from '~/lib/notes/encryption/storage'
 import {
@@ -184,12 +184,13 @@ function EncryptedList({
     return () => window.removeEventListener('encrypted-notes-changed', refresh)
   }, [])
   useEffect(() => {
+    const controller = new AbortController()
     let active = true
     async function load() {
       const res = await fetch(
         '/api/note-encryption' +
           (before ? '?before=' + encodeURIComponent(before) : ''),
-        {cache: 'no-store'},
+        {cache: 'no-store', signal: controller.signal},
       )
       if (!res.ok) throw new Error('Read failed')
       const {notes, nextCursor} = (await res.json()) as {
@@ -197,58 +198,74 @@ function EncryptedList({
         nextCursor: string | null
       }
       const root = getVaultRoot(ownerId, vaultId)
-      const rows = await Promise.all(
-        notes.map(async (row) => {
-          if (
-            !canonicalIdSchema.safeParse(row.id).success ||
-            row.vaultId !== vaultId
-          )
-            throw new Error('Invalid header')
-          let label = t('lockedNote')
-          let bodyText: string | undefined
-          let empty = false
-          if (root) {
-            try {
-              label = noteText(
-                await openNoteTitle(
-                  root,
-                  ownerId,
-                  {...row, noteId: row.id},
-                  {vaultId, noteId: row.id},
-                ),
-              )
-              // The list payload carries the title envelope only. Fetch the
-              // note when the title is blank so an empty note can use the same
-              // "Empty note" card as the ordinary collection.
-              if (!label) {
-                const remote = await fetchEncryptedNote(row.id)
-                if (remote) {
-                  const opened = await openNote(
+      const rows = new Array<Row>(notes.length)
+      let cursor = 0
+      const workers = Array.from(
+        {length: Math.min(6, notes.length)},
+        async () => {
+          while (!controller.signal.aborted) {
+            const index = cursor++
+            if (index >= notes.length) return
+            const row = notes[index]
+            if (
+              !canonicalIdSchema.safeParse(row.id).success ||
+              row.vaultId !== vaultId
+            ) {
+              controller.abort()
+              throw new Error('Invalid header')
+            }
+            let label = t('lockedNote')
+            let bodyText: string | undefined
+            let empty = false
+            if (root) {
+              try {
+                label = noteText(
+                  await openNoteTitle(
                     root,
                     ownerId,
-                    remote.encryptedPayload,
+                    {...row, noteId: row.id},
                     {vaultId, noteId: row.id},
+                  ),
+                )
+                // The list payload carries the title envelope only. Fetch the
+                // note when the title is blank so an empty note can use the same
+                // "Empty note" card as the ordinary collection.
+                if (!label && !controller.signal.aborted) {
+                  const remote = await fetchEncryptedNote(
+                    row.id,
+                    controller.signal,
                   )
-                  label = noteText(opened.title)
-                  bodyText = noteText(opened.content) || undefined
+                  if (remote) {
+                    const opened = await openNote(
+                      root,
+                      ownerId,
+                      remote.encryptedPayload,
+                      {vaultId, noteId: row.id},
+                    )
+                    label = noteText(opened.title)
+                    bodyText = noteText(opened.content) || undefined
+                  }
+                  empty = !label && !bodyText
                 }
-                empty = !label && !bodyText
+              } catch (err) {
+                if (controller.signal.aborted) throw err
+                label = t('damagedTitle')
               }
-            } catch {
-              label = t('damagedTitle')
+            }
+            rows[index] = {
+              id: row.id,
+              label,
+              bodyText,
+              empty,
+              theme: row.theme ?? null,
+              updatedAt: row.updatedAt,
             }
           }
-          return {
-            id: row.id,
-            label,
-            bodyText,
-            empty,
-            theme: row.theme ?? null,
-            updatedAt: row.updatedAt,
-          }
-        }),
+        },
       )
-      if (active) setPage({rows, next: nextCursor})
+      await Promise.all(workers)
+      if (active && !controller.signal.aborted)
+        setPage({rows, next: nextCursor})
     }
     void load().catch(() => {
       if (active) {
@@ -258,6 +275,7 @@ function EncryptedList({
     })
     return () => {
       active = false
+      controller.abort()
     }
   }, [ownerId, vaultId, before, retry, t])
   useEffect(() => {
@@ -720,7 +738,10 @@ export default function EncryptedWorkspace({
   const state = useLockState(ownerId)
   const fullPage = Boolean(initial && !modal)
   const refresh = useCallback(
-    async (requireOnline = false) => {
+    async (
+      requireOnline = false,
+      validate?: (vault: ConfirmedVault | null) => void | Promise<void>,
+    ) => {
       let res: Response
       try {
         res = await fetch('/api/note-vault', {cache: 'no-store'})
@@ -741,37 +762,33 @@ export default function EncryptedWorkspace({
         vault: row,
       }: {status: string; vault: ConfirmedVault | null} = await res.json()
       if (status !== 'success') throw new Error('Vault unavailable')
+      let next: ConfirmedVault | null = null
       if (row !== null) {
-        const primary = vaultWrapperSchema.parse(row.primaryWrapper),
-          recovery = vaultWrapperSchema.parse(row.recoveryWrapper)
-        if (
-          row.ownerId !== ownerId ||
-          primary.ownerId !== ownerId ||
-          recovery.ownerId !== ownerId ||
-          primary.vaultId !== row.id ||
-          recovery.vaultId !== row.id ||
-          primary.purpose === 'recovery' ||
-          recovery.purpose !== 'recovery'
-        )
-          throw new Error('Invalid vault')
-        await cacheConfirmedVault({
-          id: row.id,
+        next = parseConfirmedVault(
+          {
+            id: row.id,
+            ownerId: row.ownerId,
+            revision: row.revision,
+            setupId: row.setupId,
+            lastOperationId: row.lastOperationId,
+            authorizationVersion: row.authorizationVersion,
+            authorization: row.authorization,
+            primaryWrapper: row.primaryWrapper,
+            recoveryWrapper: row.recoveryWrapper,
+          },
           ownerId,
-          revision: row.revision,
-          setupId: row.setupId,
-          lastOperationId: row.lastOperationId,
-          authorizationVersion: row.authorizationVersion ?? 0,
-          authorization: row.authorization ?? null,
-          primaryWrapper: primary,
-          recoveryWrapper: recovery,
-        })
+        )
+        await validate?.(next)
+        await cacheConfirmedVault(next)
+      } else {
+        await validate?.(null)
       }
       if (alive.current) {
-        setVault(row)
+        setVault(next)
         setOffline(false)
         setFailed(false)
       }
-      return row
+      return next
     },
     [ownerId, setOffline, setFailed],
   )

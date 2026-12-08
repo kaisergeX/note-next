@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {randomUUID} from 'node:crypto'
 import {
+  exceedsEncryptedNoteLimit,
   generateRoot,
   importRoot,
   sealNote,
   sealRecoveryBytes,
   openRecovery,
 } from '../lib/notes/encryption/crypto'
+import {createAuthorization} from '../lib/notes/encryption/authorization'
+import {encodeBase64url} from '../lib/notes/encryption/protocol'
 import {
   RecoverySealQueue,
   hasPendingEncryptedEdits,
@@ -17,6 +20,7 @@ import {
 } from '../lib/notes/encryption/recovery'
 import {
   canCommitCheckpoint,
+  parseConfirmedVault,
   recoveryRouteFromHeader,
   recoveryEnvelopeBytes,
   type RecoveryHeader,
@@ -301,4 +305,110 @@ test('uncertain uploads retry the exact immutable serialized envelope', async ()
   assert.deepEqual(bodies, [request, request])
   await assert.rejects(sendEncryptedFlight(randomUUID(), request, fetcher))
   assert.equal(bodies.length, 2)
+})
+
+test('seal queue flush awaits work queued inside a finishing run and surfaces its error', async () => {
+  const queue = new RecoverySealQueue()
+  const events: string[] = []
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  const first = queue.enqueue('a', async () => {
+    await firstGate
+    events.push('a')
+  })
+  const restarted = first.then(() =>
+    queue.enqueue('b', async () => {
+      events.push('b')
+    }),
+  )
+  const flushed = queue.flush()
+  releaseFirst()
+  await Promise.all([first, restarted, flushed])
+  assert.deepEqual(events, ['a', 'b'])
+
+  let releaseSecond!: () => void
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve
+  })
+  const initial = queue.enqueue('a', async () => {
+    await secondGate
+  })
+  let chained!: Promise<void>
+  const trigger = initial.then(() => {
+    chained = queue.enqueue('b', async () => {
+      throw new Error('restart failure')
+    })
+    return chained.catch(() => {})
+  })
+  const flushSecond = queue.flush()
+  releaseSecond()
+  await Promise.all([initial, trigger])
+  await assert.rejects(flushSecond, /restart failure/)
+  await assert.rejects(chained, /restart failure/)
+  let recovered = false
+  await queue.enqueue('c', async () => {
+    recovered = true
+  })
+  assert.equal(recovered, true)
+})
+
+test('parseConfirmedVault requires matching authorization version and payload', async () => {
+  const raw = generateRoot()
+  const vId = randomUUID()
+  const sId = randomUUID()
+  const baseWrapper = (purpose: 'passphrase' | 'recovery') => ({
+    version: 1 as const,
+    algorithm: 'AES-256-GCM' as const,
+    ownerId,
+    vaultId: vId,
+    wrapperId: randomUUID(),
+    purpose,
+    profileId:
+      purpose === 'passphrase' ? ('pbkdf2-sha256-600000' as const) : null,
+    passkeyBinding: null,
+    salt:
+      purpose === 'passphrase'
+        ? encodeBase64url(crypto.getRandomValues(new Uint8Array(16)))
+        : null,
+    iv: encodeBase64url(crypto.getRandomValues(new Uint8Array(12))),
+    ciphertext: encodeBase64url(crypto.getRandomValues(new Uint8Array(48))),
+  })
+  const v0 = {
+    id: vId,
+    ownerId,
+    revision: randomUUID(),
+    setupId: sId,
+    lastOperationId: sId,
+    authorizationVersion: 0 as const,
+    authorization: null,
+    primaryWrapper: baseWrapper('passphrase'),
+    recoveryWrapper: baseWrapper('recovery'),
+  }
+  const authorization = await createAuthorization(raw, ownerId, vId, sId)
+  const v1 = {...v0, authorizationVersion: 1 as const, authorization}
+  assert.equal(parseConfirmedVault(v0, ownerId).authorizationVersion, 0)
+  assert.equal(parseConfirmedVault(v1, ownerId).authorizationVersion, 1)
+  assert.throws(() => parseConfirmedVault({...v1, authorization: {}}, ownerId))
+  assert.throws(() =>
+    parseConfirmedVault({...v1, authorization: null}, ownerId),
+  )
+  assert.throws(() => parseConfirmedVault({...v0, authorization}, ownerId))
+  assert.throws(() => parseConfirmedVault(v1, randomUUID()), /Invalid vault/)
+})
+
+test('exceedsEncryptedNoteLimit rejects oversized UTF-8/JSON bodies as well as > 262144 chars', () => {
+  assert.equal(
+    exceedsEncryptedNoteLimit({title: null, content: 'x'.repeat(262144)}),
+    false,
+  )
+  assert.equal(
+    exceedsEncryptedNoteLimit({title: null, content: 'x'.repeat(262145)}),
+    true,
+  )
+  assert.equal(
+    exceedsEncryptedNoteLimit({title: null, content: '\u0000'.repeat(262144)}),
+    true,
+  )
 })
