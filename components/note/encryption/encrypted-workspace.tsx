@@ -271,6 +271,13 @@ function EncryptedList({
   const syncedIds = new Set(page?.rows.map((row) => row.id) ?? [])
   const versionsFor = (noteId: string) =>
     local.filter((row) => row.stableNoteId === noteId)
+  // A retained header is historical work: opening one starts a new working
+  // copy, so a card must target the newest non-retained record and keep the
+  // retained ones as browser versions. Mirrors findEncryptedWorkingRecovery.
+  const primaryFor = (noteId: string) => {
+    const rows = local.filter((row) => row.stableNoteId === noteId)
+    return rows.find((row) => row.status !== 'retained') ?? rows[0]
+  }
   // Synced checkpoints already live on the server, so trashing the note loses
   // nothing. Only unsaved browser work asks for confirmation.
   const unsavedFor = (noteId: string) =>
@@ -283,13 +290,18 @@ function EncryptedList({
   const listUnavailable = error && !page
   const ids = [
     ...syncedIds,
-    ...local
-      .filter(
-        (row) =>
-          (listUnavailable || row.status !== 'synced') &&
-          !syncedIds.has(row.stableNoteId),
-      )
-      .map((row) => `local:${row.id}`),
+    ...(listUnavailable
+      ? // One card per note while the list cannot load. First-appearance order
+        // keeps today's slot, because local arrives newest first.
+        [...new Set(local.map((row) => row.stableNoteId))]
+          .filter((noteId) => !syncedIds.has(noteId))
+          .map((noteId) => `local:${primaryFor(noteId).id}`)
+      : local
+          .filter(
+            (row) =>
+              row.status !== 'synced' && !syncedIds.has(row.stableNoteId),
+          )
+          .map((row) => `local:${row.id}`)),
   ]
   const trashNote = async (noteId: string) => {
     setTrashPending(true)
@@ -373,6 +385,13 @@ function EncryptedList({
                   const saved = page?.rows.find(
                     (item) => item.id === row.stableNoteId,
                   )
+                  // Only the merged offline card carries browser versions; the
+                  // primary record is the card itself, so it is filtered out.
+                  const versions = listUnavailable
+                    ? versionsFor(row.stableNoteId).filter(
+                        (version) => version.id !== row.id,
+                      )
+                    : []
                   return (
                     <NoteCard
                       theme={saved?.theme}
@@ -426,6 +445,38 @@ function EncryptedList({
                           </p>
                         )}
                       </Button>
+                      {versions.length > 0 && (
+                        <div className="flex flex-wrap gap-1 px-3 pb-2">
+                          {versions.map((version) => (
+                            <Button
+                              key={version.id}
+                              variant="link"
+                              size="sm"
+                              aria-label={t('localVersion', {
+                                date: dateFormat.format(version.updatedAt),
+                              })}
+                              title={t('localVersion', {
+                                date: dateFormat.format(version.updatedAt),
+                              })}
+                              onClick={(event) =>
+                                unlocked
+                                  ? select(
+                                      {
+                                        noteId: row.stableNoteId,
+                                        recordId: version.id,
+                                        focusOnOpen: event.detail === 0,
+                                      },
+                                      event.currentTarget,
+                                    )
+                                  : requestUnlock()
+                              }
+                            >
+                              <IconDeviceLaptop size={14} aria-hidden />
+                              {dateFormat.format(version.updatedAt)}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
                       <NoteCardFooter
                         actions={cardActions(row.stableNoteId, Boolean(saved))}
                       >

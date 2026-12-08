@@ -4,6 +4,98 @@ Written November 27, 2026. Updated December 1, 2026 for a fresh thread and
 again December 1, 2026 after the owner-feedback round below. The section
 immediately below is current; later sections are historical record.
 
+## December 8, 2026 — council round on offline card dedupe, Option A applied
+
+Owner asked for a council on the optional dedupe item, then a re-run of the
+four unverified suites. Four read-only members, high reasoning. Only two
+providers on this machine can run child tasks (Codex, OpenCode); Claude, Grok
+Build, Antigravity, Muse, Kiro, Pi and fx are disabled, so this was three
+models from one provider plus one from a second.
+
+| Member                 | Score | Verdict                                                        |
+| ---------------------- | ----- | -------------------------------------------------------------- |
+| `gpt-6-luna` (codex)   | 8/10  | A — dedupe while `listUnavailable`, newest record primary      |
+| `glm-5.3-flash`        | 8/10  | A — newest **non-retained** primary, gate on `listUnavailable` |
+| `subq-savant-1.4-free` | 8/10  | A — same primary correction, filter primary out of buttons     |
+| `deepseek-v4.1-flash`  | 8/10  | A — same primary correction, wanted dedupe **unconditional**   |
+
+Unanimous on A; three of four corrected the primary rule. Applied:
+
+- `components/note/encryption/encrypted-workspace.tsx`
+  - New `primaryFor(noteId)` beside `versionsFor`: newest non-retained record,
+    newest retained only as fallback. Reason, verified in code: opening a
+    `retained` header mints a new working copy
+    (`encrypted-editor.tsx:719-726`), and `findEncryptedWorkingRecovery`
+    already defines working as newest non-retained (`storage.ts:230-248`).
+  - `ids` now branches on `listUnavailable`. Unavailable: one `local:` card per
+    `stableNoteId`, built from first-appearance order so each note keeps its
+    current slot (`local` arrives `updatedAt` desc, `storage.ts:205-217`).
+    Available: the previous filter, unchanged, so online rendering and
+    ghost-card pruning stay byte-identical.
+  - The local card branch renders browser-version buttons for the note's other
+    records when `listUnavailable`, markup copied from the synced branch. The
+    primary record is filtered out, because the card click already targets it.
+- Rejected: deepseek's unconditional dedupe. It also collapses online
+  local-only duplicates, which is outside the owner's item and touches the
+  "online pruning unchanged" constraint.
+- Not done, per the constraints: no prune guard, no payload reads (the offline
+  card stays date-only), no copy changes.
+
+Known and accepted: dedupe is per loaded 50-record page, so a note whose
+records span two pages can still show two cards; offline local cards keep no
+trash menu; mobile local cards open the dialog, not the full page. The card
+trigger and the version buttons share the `localVersion` aria-label template,
+so a future offline count of `/Browser version/` would also match the trigger.
+
+Verification, all after the dedupe change:
+
+- `pnpm lint` PASS. `pnpm build` PASS (service worker written, 206 precached
+  URLs).
+- Item 1 suites against `pnpm dev` on :3000: **13 passed / 0 failed / 2 skipped**
+  (env-gated) — keyboard 2/2, navigation 2 passed + 1 skipped,
+  `note-encryption.spec` 2/2, passkey 7 passed + 1 skipped.
+- `note-encryption-stress.spec`: **34 passed / 0 failed / 1 skipped**, same as
+  the pre-change baseline.
+- `note-encryption-release.spec` against the production build on :3002:
+  **4 passed**.
+- The first suite attempt failed all 15 at
+  [fixtures.ts:95](/Users/khaivd/Documents/projects/web/note-next/scripts/browser/fixtures.ts:95)
+  with `DrizzleQueryError: Failed query: insert into "users"` because Postgres
+  was down (`ECONNREFUSED` on :5432, Docker daemon stopped). Docker Desktop plus
+  `docker compose up -d` restored `eton-dev-postgres` with its volume intact
+  (6 users, `qa@test.dev` present, 14 tables).
+- No spec covered the offline merged card, so a wrong primary would have passed
+  everything. Closed: `note-encryption-stress.spec.ts` now has
+  `an unavailable list merges one card per note and keeps retained work behind
+a browser version`. It aborts only the list `GET /api/note-encryption`,
+  installs a retained header newer than the working record, and asserts one
+  card, one browser-version button, the card opening the working copy and the
+  button opening the retained draft. It fails with the product change stashed
+  (two cards) and passes with it.
+
+## December 8, 2026 — stale-comment item closed, remaining items
+
+Branch `feature/note-e2ee`, HEAD `5e015d0`. `origin/feature/note-e2ee` is
+also at `5e015d0` (pushed 2026-12-07 17:14 +0700), so nothing is unpushed. PR
+state unverified — no `gh` CLI on this machine. Superseded by the section
+above for the dedupe item and for suite verification; the items below are the
+record of what was open before that round.
+
+- Stale-comment item of the December 7 red-suite round is **done**: the three
+  "offline grid cannot list cards" comments in
+  `scripts/browser/note-encryption-stress.spec.ts` (now at lines 48-49, 756-757
+  and 1249-1250) were rewritten to match the `listUnavailable` behavior. Only
+  comments changed; no locator, flow or assertion moved. ESLint on the file is
+  clean. The stress suite was re-run later anyway, after the dedupe change.
+- Was open, now **verified**: `note-encryption.spec`, keyboard, navigation and
+  passkey re-ran after the offline change — 13 passed / 0 failed / 2 skipped.
+- Was open, now **applied**: dedupe of offline cards by `stableNoteId`. See the
+  council section above.
+- Ghost cards while the list is unavailable stay accepted; no prune guard.
+- Owner check, then commit, then PR. Working tree at this point:
+  `components/note/encryption/encrypted-workspace.tsx`,
+  `scripts/browser/note-encryption-stress.spec.ts` (comments only) and this doc.
+
 ### Council round 2 — diff review
 
 Same four members, read-only, reviewing the applied diff.

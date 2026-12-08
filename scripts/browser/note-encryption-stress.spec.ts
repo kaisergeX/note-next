@@ -14,6 +14,7 @@ import {
 } from '../../lib/notes/encryption/crypto'
 import {prepareEncryptedWrite} from '../../lib/notes/encryption/sync'
 import {
+  recoveryEnvelopeBytes,
   recoveryRouteFromHeader,
   type RecoveryHeader,
 } from '../../lib/notes/encryption/storage'
@@ -45,8 +46,8 @@ test('repeated unlock cannot invalidate an active editor or lose subsequent work
     await page.getByRole('button', {name: e.close, exact: true}).click()
     await expect(page.getByRole('dialog')).not.toBeVisible()
     await page.getByRole('button', {name: v.lock, exact: true}).click()
-    // The encrypted grid only lists local copies once the vault metadata can
-    // be read. The checkpoint itself stays local until an editor reopens.
+    // Reconnect before unlocking so the saved note card is listed again; the
+    // checkpoint itself stays local until an editor reopens.
     await context.setOffline(false)
     await unlock(page, phrase)
     await page.locator('[data-note-id]').first().click()
@@ -753,8 +754,8 @@ for (const offline of [false, true]) {
     await expect(
       page.getByRole('button', {name: e.local, exact: true}),
     ).toBeVisible()
-    // Go offline only once the editor is open again: the encrypted grid
-    // cannot list local copies while the network is down.
+    // Go offline only once the editor is open again, so the 35 s of clock time
+    // cannot turn the dirty checkpoint into an upload.
     if (offline) await context.setOffline(true)
     if (offline) {
       await page.clock.runFor(35_000)
@@ -1246,8 +1247,8 @@ for (const exit of ['close', 'lock'] as const) {
       name: /^Browser version/,
     })
     await unlock(page, phrase)
-    // The encrypted grid cannot list browser versions while the network is
-    // down, so count them first and go offline before selecting one.
+    // The list is already loaded, so the cards and their browser versions stay
+    // mounted after going offline; count them first, then select one.
     await expect(browserVersions).toHaveCount(2)
     await context.setOffline(true)
     try {
@@ -1267,6 +1268,72 @@ for (const exit of ['close', 'lock'] as const) {
     }
   })
 }
+
+test('an unavailable list merges one card per note and keeps retained work behind a browser version', async ({
+  page,
+  noteApp,
+}) => {
+  const {root, phrase, pair, record} = await savedFixture(page, noteApp.ownerId)
+  const body = page.getByRole('textbox', {name: e.body, exact: true})
+  // A retained header carries a fresh timestamp, so it outranks the working
+  // record. The card must still open the working copy, and the retained header
+  // must stay reachable as a browser version.
+  const retainedId = randomUUID()
+  const retainedRoute = {
+    ...record.route,
+    recordId: retainedId,
+    generation: record.route.generation + 1,
+    mutationId: null,
+    flightDestination: null,
+  }
+  const retained = structuredClone(record)
+  retained.route = retainedRoute
+  retained.draft.content = '<p>Retained history behind a version button</p>'
+  const envelope = await sealRecovery(root, retainedRoute, retained)
+  await installCheckpoints(page, [
+    {
+      header: {
+        ...pair.header,
+        ...retainedRoute,
+        id: retainedId,
+        status: 'retained',
+        versionId: retainedId,
+        updatedAt: pair.header.updatedAt + 60_000,
+        encodedBytes: recoveryEnvelopeBytes(envelope),
+      },
+      envelope,
+    },
+  ])
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(page.getByRole('dialog')).not.toBeVisible()
+  await page.getByRole('button', {name: v.lock, exact: true}).click()
+  // Fail only the list read, so the collection renders from IndexedDB alone.
+  await page.route('**/api/note-encryption*', (route) => {
+    const url = new URL(route.request().url())
+    return url.pathname === '/api/note-encryption' &&
+      route.request().method() === 'GET'
+      ? route.abort()
+      : route.continue()
+  })
+  await page.reload()
+  await unlock(page, phrase)
+  await expect(
+    page.getByText(messages.note.encryption.listFailed),
+  ).toBeVisible()
+  const cards = page.locator('[data-note-id]')
+  await expect(cards).toHaveCount(1)
+  // The card trigger shares the localVersion label, so exclude it here.
+  const versions = page.locator(
+    'button[aria-label^="Browser version"]:not([data-note-id])',
+  )
+  await expect(versions).toHaveCount(1)
+  await cards.first().click()
+  await expect(body).toHaveText('Server baseline')
+  await page.getByRole('button', {name: e.close, exact: true}).click()
+  await expect(body).toHaveCount(0)
+  await versions.first().click()
+  await expect(body).toHaveText('Retained history behind a version button')
+})
 
 test('an oversized title stays durable across lock and syncs after correction', async ({
   page,
