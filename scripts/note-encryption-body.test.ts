@@ -138,6 +138,24 @@ test('handleEncryptedMutation isolates body parsing from operation errors and sa
   const logged: unknown[][] = []
   console.error = (...args: unknown[]) => logged.push(args)
   try {
+    const streamAbort = await handleEncryptedMutation(
+      {
+        body: new ReadableStream<Uint8Array<ArrayBuffer>>({
+          pull() {
+            throw new TypeError('terminated')
+          },
+        }),
+        headers: new Headers(),
+      },
+      'PUT /test',
+      authorize,
+      async () => ({status: 'success'}),
+      reply,
+    )
+    assert.deepEqual(streamAbort, {
+      status: 503,
+      body: {status: 'retryable_error'},
+    })
     const opTypeError = await handleEncryptedMutation(
       {body: stream(bytes('{"ok":true}')), headers: new Headers()},
       'PUT /test',
@@ -151,7 +169,7 @@ test('handleEncryptedMutation isolates body parsing from operation errors and sa
       status: 503,
       body: {status: 'retryable_error'},
     })
-    assert.equal(logged.length, 1)
+    assert.equal(logged.length, 2)
   } finally {
     console.error = prevError
   }

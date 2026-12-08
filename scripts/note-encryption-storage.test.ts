@@ -352,6 +352,20 @@ test('seal queue flush awaits work queued inside a finishing run and surfaces it
     recovered = true
   })
   assert.equal(recovered, true)
+
+  // A synchronous throw inside seal() must not leave queue.running wedged.
+  await assert.rejects(
+    queue.enqueue('sync-throw', (() => {
+      throw new Error('sync boom')
+    }) as unknown as () => Promise<void>),
+    /sync boom/,
+  )
+  await queue.flush()
+  let afterSyncThrow = false
+  await queue.enqueue('d', async () => {
+    afterSyncThrow = true
+  })
+  assert.equal(afterSyncThrow, true)
 })
 
 test('parseConfirmedVault requires matching authorization version and payload', async () => {

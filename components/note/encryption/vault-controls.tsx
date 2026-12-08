@@ -305,26 +305,28 @@ export const VaultControls = forwardRef<
   }, [ownerId, storageKey, t])
   useEffect(() => {
     let disposed = false
-    let settled = false
+    let resolved = false
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null
     const probe =
       window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.()
-    const decide = (capable: boolean) => {
-      if (disposed || settled) return
-      settled = true
+    const settle = (capable: boolean) => {
+      resolved = true
       if (fallbackTimer) {
         clearTimeout(fallbackTimer)
         fallbackTimer = null
       }
-      setPasskeyCapable(capable)
+      if (!disposed) setPasskeyCapable(capable)
     }
     if (probe) {
-      fallbackTimer = setTimeout(() => decide(false), 1500)
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null
+        if (!disposed && !resolved) setPasskeyCapable(false)
+      }, 1500)
       probe
-        .then((available) => decide(Boolean(available)))
-        .catch(() => decide(false))
+        .then((available) => settle(Boolean(available)))
+        .catch(() => settle(false))
     } else {
-      queueMicrotask(() => decide(false))
+      queueMicrotask(() => settle(false))
     }
     return () => {
       disposed = true

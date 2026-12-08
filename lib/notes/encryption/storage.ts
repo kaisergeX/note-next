@@ -409,7 +409,15 @@ export async function getCachedVault(
   if (!entry) return null
   const parsed = cachedVaultSchema.safeParse(entry.publicVault)
   if (!parsed.success || parsed.data.ownerId !== ownerId) {
-    await db.vaults.delete(ownerId).catch(() => {})
+    await db
+      .transaction('rw', db.vaults, async () => {
+        const current = await db.vaults.get(ownerId)
+        if (!current) return
+        const check = cachedVaultSchema.safeParse(current.publicVault)
+        if (!check.success || check.data.ownerId !== ownerId)
+          await db.vaults.delete(ownerId)
+      })
+      .catch(() => {})
     return null
   }
   return parsed.data

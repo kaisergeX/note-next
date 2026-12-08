@@ -131,11 +131,15 @@ export class RecoverySealQueue {
     return this.running ?? this.start()
   }
   private start(): Promise<void> {
-    const running = this.run()
-    this.running = running
+    let active = true
+    const running = this.run(() => {
+      active = false
+      this.running = null
+    })
+    if (active) this.running = running
     return running
   }
-  private async run() {
+  private async run(done: () => void) {
     const failures: unknown[] = []
     try {
       while (this.pending.size) {
@@ -149,7 +153,7 @@ export class RecoverySealQueue {
       }
       if (failures.length) throw failures[0]
     } finally {
-      this.running = null
+      done()
     }
   }
   async flush() {

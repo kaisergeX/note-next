@@ -264,8 +264,10 @@ function EncryptedList({
         },
       )
       await Promise.all(workers)
-      if (active && !controller.signal.aborted)
+      if (active && !controller.signal.aborted) {
+        setError(false)
         setPage({rows, next: nextCursor})
+      }
     }
     void load().catch(() => {
       if (active) {

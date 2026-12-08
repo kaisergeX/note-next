@@ -1,8 +1,43 @@
 # Encrypted list & editor rework — handoff to next agent
 
-Written November 27, 2026. Updated December 8, 2026 after Council Round 3 fixes
-and verification. The section immediately below is current; later sections are
-historical record.
+Written November 27, 2026. Updated December 8, 2026 after Council Round 4
+polish and history scrub. The section immediately below is current; later
+sections are historical record.
+
+## December 8, 2026 — council round 4 verdict and polish
+
+Council Round 4 (`gemini-4-neon`, temporary `claude-sonnet-5-5`,
+`glm-5.3-flash`, `deepseek-v4.1-flash`, `subq-savant-1.4-free`) reviewed
+`feature/note-e2ee` at `c40058a` (8.5–9.5/10 on Round 3 fixes, 9.0–9.2/10
+overall), unanimously confirmed a clean plaintext boundary, and confirmed both
+local `HEAD` and `origin/feature/note-e2ee` (`c40058a`) are clean of the old QA
+credentials.
+
+### Round 4 fixes applied
+
+- **Stream abort vs malformed body (`lib/notes/encryption/read-body.ts`,
+  `lib/notes/encryption/mutation-http.ts`, `scripts/note-encryption-body.test.ts`):**
+  invalid UTF-8 now throws `MalformedBodyError` (a `TypeError` subclass), and
+  `handleEncryptedMutation` maps only `SyntaxError` / `MalformedBodyError` to
+  HTTP 400 `invalid_input` so mid-stream `reader.read()` `TypeError` transport
+  aborts fall through to retryable HTTP 503 instead of becoming terminal
+  refusals.
+- **Late platform-authenticator resolution (`components/note/encryption/vault-controls.tsx`):**
+  the 1.5 s fallback timer no longer latches out a late `true` resolution from
+  `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()`.
+- **List error recovery (`components/note/encryption/encrypted-workspace.tsx`):**
+  `EncryptedList` clears `error` (`setError(false)`) when a subsequent
+  background reload succeeds.
+- **Queue & cache hardening (`lib/notes/encryption/recovery.ts`,
+  `lib/notes/encryption/storage.ts`, `scripts/note-encryption-storage.test.ts`):**
+  `RecoverySealQueue.start()` guards against a synchronous throw inside `seal()`
+  leaving `running` non-null; `getCachedVault` re-checks inside a Dexie `rw`
+  transaction before deleting an invalid row so concurrent tab refreshes cannot
+  be clobbered.
+- **Docs accuracy:** updated stale remote-ref notes below, added the `AUTH_URL`
+  `/api/note/sync` rollout precondition to the operator/release docs, and
+  explicitly scoped CI to lint/unit/sync/server (browser suites remain manual).
+  CI workflow left untouched per owner confirmation.
 
 ## December 8, 2026 — council round 3 verdict and fixes applied
 
@@ -191,10 +226,11 @@ build ID: `xGVt1KG2U_YMM6lMnbrfQ` (Serwist worker written to `public/sw.js`,
 
 ### Remaining for owner & Round 3
 
-1. **History purge + QA vault rotation:** `c5c957f` and `d57864a` still hold the
-   old QA passphrase/recovery key in git history, and `origin/feature/note-e2ee`
-   is pushed at `71fed7b` (explicit owner approval required before rewriting
-   history and force-pushing; rotate the local QA vault afterward).
+1. **History purge + QA vault rotation:** _Resolved for git history:_ commits
+   rewritten and force-pushed to `origin/feature/note-e2ee` at `c40058a`
+   (zero secret hits across `origin/main..HEAD`). Rotating the local dev QA
+   vault and expiring/GCing local reflog/checkpoint objects remain owner
+   actions.
 2. **Open owner product/scope decisions (unchanged):**
    - Trashed encrypted note with unsaved local checkpoints (keep vs prune after deadline).
    - Discard action on local-only draft cards (behind confirmation).

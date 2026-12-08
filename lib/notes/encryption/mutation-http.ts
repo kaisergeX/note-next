@@ -1,4 +1,4 @@
-import {readEncryptionBody} from './read-body'
+import {MalformedBodyError, readEncryptionBody} from './read-body'
 
 export function hasValidOrigin(
   request: {headers: Pick<Headers, 'get'>; nextUrl: {origin: string}},
@@ -92,7 +92,8 @@ export async function handleEncryptedMutation<TResponse>(
     input = await readEncryptionBody(request, limit)
   } catch (error) {
     const tooLarge = error instanceof RangeError
-    const malformed = error instanceof SyntaxError || error instanceof TypeError
+    const malformed =
+      error instanceof SyntaxError || error instanceof MalformedBodyError
     if (!tooLarge && !malformed) logEncryptionError(route, error)
     return reply(
       {status: tooLarge || malformed ? 'invalid_input' : 'retryable_error'},
