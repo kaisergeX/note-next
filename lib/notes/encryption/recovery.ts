@@ -128,10 +128,18 @@ export class RecoverySealQueue {
   private running: Promise<void> | null = null
   enqueue(noteId: string, seal: () => Promise<void>) {
     this.pending.set(noteId, seal)
-    this.running ??= this.run().finally(() => {
+    return this.running ?? this.start()
+  }
+  private start(): Promise<void> {
+    const running = this.run().finally(() => {
       this.running = null
+      // Work can arrive after the loop drains but before this finalizer runs.
+      // Keep a restart failure observable through flush without marking it as
+      // unhandled when the first caller has already settled.
+      if (this.pending.size) this.start().catch(() => {})
     })
-    return this.running
+    this.running = running
+    return running
   }
   private async run() {
     const failures: unknown[] = []

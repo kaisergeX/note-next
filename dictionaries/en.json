@@ -533,6 +533,7 @@
       "signIn": "Sign in",
       "recovery_error": "The selected browser version could not be opened.",
       "recoveryFailure": "Retry opening this version, or close to choose another browser copy. Other copies are retained.",
+      "reload": "Reload app",
       "retryOpen": "Retry opening",
       "save": "Sync now",
       "close": "Close",

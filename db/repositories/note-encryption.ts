@@ -26,6 +26,20 @@ import {
   vaultWrapperSchema,
 } from '../../lib/notes/encryption/protocol'
 
+const headerCursorSeparator = '|'
+const headerCursorTimestampSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
+export function encryptedHeaderCursor(createdOrder: string, noteId: string) {
+  return `${createdOrder}${headerCursorSeparator}${noteId}`
+}
+export function parseEncryptedHeaderCursor(cursor: string) {
+  const [createdAt, noteId, ...rest] = cursor.split(headerCursorSeparator)
+  if (rest.length || !headerCursorTimestampSchema.safeParse(createdAt).success)
+    return null
+  if (!noteId || !id.safeParse(noteId).success) return null
+  return {createdAt, id: noteId}
+}
 export const setupVaultSchema = z.strictObject({
   setupId: id,
   vaultId: id,
@@ -172,48 +186,71 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
         v.primaryWrapper.purpose === 'recovery'
       )
         return {status: 'invalid_input'}
-      return owned(ownerId, async (tx) => {
-        const current = await getVault(ownerId, tx)
-        if (current)
-          return {
-            status:
-              current.setupId === v.setupId &&
-              current.id === v.vaultId &&
-              same(current.primaryWrapper, v.primaryWrapper) &&
-              same(current.recoveryWrapper, v.recoveryWrapper) &&
-              current.authorizationVersion === (v.authorizationVersion ?? 0) &&
-              same(current.authorization, v.authorization ?? null)
-                ? 'success'
-                : 'conflict',
-            vault: current,
+      try {
+        return await owned(ownerId, async (tx) => {
+          const current = await getVault(ownerId, tx)
+          if (current)
+            return {
+              status:
+                current.setupId === v.setupId &&
+                current.id === v.vaultId &&
+                same(current.primaryWrapper, v.primaryWrapper) &&
+                same(current.recoveryWrapper, v.recoveryWrapper) &&
+                current.authorizationVersion ===
+                  (v.authorizationVersion ?? 0) &&
+                same(current.authorization, v.authorization ?? null)
+                  ? 'success'
+                  : 'conflict',
+              vault: current,
+            }
+          if (v.authorizationVersion !== 1 || !v.authorization)
+            return {status: 'reload_required'}
+          try {
+            await validateAuthorization(v.authorization)
+          } catch {
+            return {status: 'invalid_input'}
           }
-        if (v.authorizationVersion !== 1 || !v.authorization)
-          return {status: 'reload_required'}
-        try {
-          await validateAuthorization(v.authorization)
-        } catch {
-          return {status: 'invalid_input'}
+          const primary = await checkPrimary(tx, ownerId, v.primaryWrapper)
+          if (primary !== 'verified') return {status: primary}
+          if (process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED !== 'true')
+            return {status: 'disabled'}
+          const [vault] = await tx
+            .insert(vaults)
+            .values({
+              id: v.vaultId,
+              ownerId,
+              setupId: v.setupId,
+              lastOperationId: v.setupId,
+              primaryWrapper: v.primaryWrapper,
+              recoveryWrapper: v.recoveryWrapper,
+              authorizationVersion: 1,
+              authorization: v.authorization,
+            })
+            .returning()
+          await retainPrimary(tx, ownerId, v.primaryWrapper)
+          return {status: 'success', vault}
+        })
+      } catch (error) {
+        // A concurrent setup can win the owner_id unique index after both
+        // transactions observed no vault. Report the installed vault instead.
+        let current: unknown = error
+        let unique = false
+        for (
+          let depth = 0;
+          depth < 4 && current && typeof current === 'object';
+          depth++
+        ) {
+          if ((current as {code?: unknown}).code === '23505') {
+            unique = true
+            break
+          }
+          current = (current as {cause?: unknown}).cause
         }
-        const primary = await checkPrimary(tx, ownerId, v.primaryWrapper)
-        if (primary !== 'verified') return {status: primary}
-        if (process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED !== 'true')
-          return {status: 'disabled'}
-        const [vault] = await tx
-          .insert(vaults)
-          .values({
-            id: v.vaultId,
-            ownerId,
-            setupId: v.setupId,
-            lastOperationId: v.setupId,
-            primaryWrapper: v.primaryWrapper,
-            recoveryWrapper: v.recoveryWrapper,
-            authorizationVersion: 1,
-            authorization: v.authorization,
-          })
-          .returning()
-        await retainPrimary(tx, ownerId, v.primaryWrapper)
-        return {status: 'success', vault}
-      })
+        if (!unique) throw error
+        const vault = await getVault(ownerId)
+        if (!vault) throw error
+        return {status: 'conflict', vault}
+      }
     },
     async replacePrimary(ownerId: string, input: unknown) {
       const parsed = signedReplacementSchema.safeParse(input)
@@ -318,6 +355,8 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
       return note ?? null
     },
     async headers(ownerId: string, before: string | null, trash: boolean) {
+      const cursor = before ? parseEncryptedHeaderCursor(before) : null
+      if (before && !cursor) return []
       return db
         .select({
           id: notes.id,
@@ -326,6 +365,7 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
           theme: notes.theme,
           isArchived: notes.isArchived,
           createdAt: notes.createdAt,
+          createdOrder: sql<string>`to_char(${notes.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
           updatedAt: notes.updatedAt,
           pendingDeleteAt: notes.pendingDeleteAt,
           title: sql`encrypted_payload->'title'`,
@@ -340,10 +380,12 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
             trash
               ? sql`${notes.pendingDeleteAt} > now()`
               : isNull(notes.pendingDeleteAt),
-            before ? sql`${notes.id} < ${before}::uuid` : undefined,
+            cursor
+              ? sql`(${notes.createdAt}, ${notes.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+              : undefined,
           ),
         )
-        .orderBy(desc(notes.id))
+        .orderBy(desc(notes.createdAt), desc(notes.id))
         .limit(51)
     },
     async write(ownerId: string, noteId: string, input: unknown) {

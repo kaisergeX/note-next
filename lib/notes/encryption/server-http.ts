@@ -27,25 +27,20 @@ export async function encryptedMutation(
 ) {
   const access = await encryptionAuth(request, true)
   if (access.error) return access.error
+  let input: unknown
   try {
-    return encryptionReply(
-      await run(access.ownerId!, await readEncryptionBody(request, limit)),
-    )
+    input = await readEncryptionBody(request, limit)
   } catch (error) {
+    const tooLarge = error instanceof RangeError
+    const malformed = error instanceof SyntaxError || error instanceof TypeError
     return encryptionReply(
-      {
-        status:
-          error instanceof RangeError ||
-          error instanceof SyntaxError ||
-          error instanceof TypeError
-            ? 'invalid_input'
-            : 'retryable_error',
-      },
-      error instanceof RangeError
-        ? 413
-        : error instanceof SyntaxError || error instanceof TypeError
-          ? 400
-          : 503,
+      {status: tooLarge || malformed ? 'invalid_input' : 'retryable_error'},
+      tooLarge ? 413 : malformed ? 400 : 503,
     )
+  }
+  try {
+    return encryptionReply(await run(access.ownerId!, input))
+  } catch {
+    return encryptionReply({status: 'retryable_error'}, 503)
   }
 }

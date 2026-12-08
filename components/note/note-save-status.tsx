@@ -38,6 +38,7 @@ export default function NoteSaveStatus({
       'failed',
       'unauthenticated',
       'invalid_input',
+      'reload_required',
       'account_changed',
     ].includes(session?.syncStatus ?? ''),
   )

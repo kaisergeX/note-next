@@ -680,6 +680,30 @@ test('permanent errors stop scheduled retries while preserving the recovery reco
   assert.ok(context.records.has(context.controller.record.id))
 })
 
+test('reload_required is terminal while the browser copy stays recoverable', async (t) => {
+  let attempts = 0
+  const context = setup(t, async () => {
+    attempts++
+    return {status: 'reload_required'}
+  })
+  await context.controller.hydrate()
+  usePersistStore.getState().setMutateNoteData({content: 'Needs reload'})
+  await context.controller.flush('save', true)
+  t.mock.timers.tick(120000)
+  await settle()
+  assert.equal(attempts, 1)
+  assert.equal(context.controller.blocked, true)
+  assert.equal(
+    usePersistStore.getState().noteSession?.syncStatus,
+    'reload_required',
+  )
+  assert.ok(context.records.has(context.controller.record.id))
+  await context.controller.retry()
+  t.mock.timers.tick(120000)
+  await settle()
+  assert.equal(attempts, 1)
+})
+
 test('reopening review fetches the latest saved version and preserves local edits', async (t) => {
   const context = setup(t, async () => ({
     status: 'conflict',

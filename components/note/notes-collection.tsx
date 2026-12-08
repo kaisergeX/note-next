@@ -73,6 +73,8 @@ export default function NotesCollection({
   const setFilter = (filter: 'all' | 'review') =>
     setCollection((state) => ({...state, filter}))
   const [composing, setComposing] = useState(false)
+  // A separate collection filter; search still excludes encrypted notes.
+  const [encryptedOnly, setEncryptedOnly] = useState(false)
   const search = useNoteSearch(
     ownerId,
     browserWorkOnly ? '' : collection.search,
@@ -91,6 +93,7 @@ export default function NotesCollection({
     records,
   )
   const encryptionText = useTranslations('note.encryption')
+  const collectionText = useTranslations('note.collections')
   const lockState = useLockState(ownerId)
   const [vaultId, setVaultId] = useState<string | null>(null)
   // A lock ends the usable vault session immediately, even before the cached
@@ -142,6 +145,7 @@ export default function NotesCollection({
     if (!targetIds.size) return
     const root = getVaultRoot(ownerId, activeVaultId)
     if (!root) return
+    const controller = new AbortController()
     let active = true
     void (async () => {
       const titles: Record<string, string> = {}
@@ -151,7 +155,7 @@ export default function NotesCollection({
         const response = await fetch(
           '/api/note-encryption' +
             (before ? '?before=' + encodeURIComponent(before) : ''),
-          {cache: 'no-store'},
+          {cache: 'no-store', signal: controller.signal},
         )
         if (!response.ok) throw new Error('Encrypted titles unavailable')
         const result = (await response.json()) as {
@@ -200,6 +204,7 @@ export default function NotesCollection({
     })
     return () => {
       active = false
+      controller.abort()
     }
   }, [
     activeVaultId,
@@ -388,6 +393,18 @@ export default function NotesCollection({
     setOrdering({ownerId, ids: ordered})
   }
   const ids = ordered.filter((id) => present.has(id))
+  const encryptedIds = new Set(
+    ids.filter((id) => {
+      const saved = server.get(id)
+      const record = local.get(id)?.[0]
+      return Boolean(
+        saved?.isEncrypted ??
+        record?.baseline.isEncrypted ??
+        (record && (record.noteId || record.baseline.id)),
+      )
+    }),
+  )
+  const encryptedFilter = !browserWorkOnly && encryptedIds.size > 0
   const reviewIds = ids.filter((id) => {
     const rows = local.get(id) ?? []
     return (
@@ -399,14 +416,17 @@ export default function NotesCollection({
     !browserWorkOnly && reviewIds.length > 0 && reviewIds.length < ids.length
   const filtered = browserWorkOnly
     ? ids.filter((id) => local.has(id))
-    : hasFilters && filter === 'review'
-      ? reviewIds
-      : ids
+    : encryptedOnly
+      ? ids.filter((id) => encryptedIds.has(id))
+      : hasFilters && filter === 'review'
+        ? reviewIds
+        : ids
   const displayed = searching
     ? filtered.filter((id) => matches.has(id))
     : filtered
   const searchEmpty = searching && !searchFailure && displayed.length === 0
   if (!hasFilters && filter !== 'all') setFilter('all')
+  if (!encryptedFilter && encryptedOnly) setEncryptedOnly(false)
   const layoutKey = displayed.join('|')
   const [settledLayout, setSettledLayout] = useState(layoutKey)
   const layoutChanged = settledLayout !== layoutKey
@@ -477,6 +497,7 @@ export default function NotesCollection({
   }
   const canLoad =
     !browserWorkOnly &&
+    !encryptedOnly &&
     (loaded || error) &&
     (searching || filter === 'all') &&
     !searchInProgress &&
@@ -656,17 +677,22 @@ export default function NotesCollection({
               <CollectionTitle title={t('browserWorkTitle')} />
             </>
           )}
-          {hasFilters && (
+          {(hasFilters || encryptedFilter) && (
             <div
               role="group"
               aria-label={t('filterNotes')}
               className="flex flex-wrap items-center gap-2 py-1"
             >
               <Button
-                variant={filter === 'all' ? 'secondary' : 'ghost'}
+                variant={
+                  filter === 'all' && !encryptedOnly ? 'secondary' : 'ghost'
+                }
                 size="sm"
-                aria-pressed={filter === 'all'}
-                onClick={() => setFilter('all')}
+                aria-pressed={filter === 'all' && !encryptedOnly}
+                onClick={() => {
+                  setFilter('all')
+                  setEncryptedOnly(false)
+                }}
               >
                 {t('allNotesFilter')}
               </Button>
@@ -675,10 +701,32 @@ export default function NotesCollection({
                   variant={filter === 'review' ? 'secondary' : 'ghost'}
                   size="sm"
                   aria-pressed={filter === 'review'}
-                  onClick={() => setFilter('review')}
+                  onClick={() => {
+                    setFilter('review')
+                    setEncryptedOnly(false)
+                  }}
                 >
                   {t('needsReviewFilter')}{' '}
                   <span className="tabular-nums">{reviewIds.length}</span>
+                </Button>
+              )}
+              {encryptedFilter && (
+                <Button
+                  variant={encryptedOnly ? 'secondary' : 'ghost'}
+                  size="sm"
+                  aria-pressed={encryptedOnly}
+                  onClick={() => {
+                    const next = !encryptedOnly
+                    setEncryptedOnly(next)
+                    if (next) {
+                      setFilter('all')
+                      if (collection.search)
+                        setCollection((state) => ({...state, search: ''}))
+                    }
+                  }}
+                >
+                  {collectionText('encrypted')}{' '}
+                  <span className="tabular-nums">{encryptedIds.size}</span>
                 </Button>
               )}
             </div>
@@ -687,9 +735,10 @@ export default function NotesCollection({
             <div ref={searchField} className="note-search-slot">
               <NoteSearchControls
                 value={collection.search}
-                onChange={(value) =>
+                onChange={(value) => {
                   setCollection((state) => ({...state, search: value}))
-                }
+                  if (value) setEncryptedOnly(false)
+                }}
                 onCompositionChange={setComposing}
                 pending={searchPending && !search.error}
                 fetching={search.fetching && !search.error}
@@ -708,6 +757,9 @@ export default function NotesCollection({
           </div>
         )}
       </div>
+      {!browserWorkOnly && (
+        <p className="text-ink-muted mb-4 text-xs">{searchText('scope')}</p>
+      )}
       {search.active && searchFailure && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <p role="alert" className="text-destructive text-sm">
@@ -776,6 +828,7 @@ export default function NotesCollection({
         </div>
       )}
       {!browserWorkOnly &&
+        !encryptedOnly &&
         !searchInProgress &&
         (!searching || !listQuery.isError) &&
         (searching || filter === 'all') &&

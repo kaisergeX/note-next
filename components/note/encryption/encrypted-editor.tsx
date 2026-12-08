@@ -90,7 +90,8 @@ function emptyNewDraft(record: RecoveryPayload | null) {
     record &&
     !record.route.noteId &&
     !record.flight &&
-    !meaningfulContent(record.draft),
+    !meaningfulContent(record.draft) &&
+    !record.draft.theme,
   )
 }
 
@@ -409,6 +410,7 @@ export default function EncryptedEditor({
           if (result.status === 'conflict') {
             record.conflict = {...remote, theme: result.note.theme}
             record.conflictRevision = revision
+            record.route.noteId = noteId
             record.route.generation++
             await flush()
             display()

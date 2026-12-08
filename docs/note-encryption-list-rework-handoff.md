@@ -4,6 +4,330 @@ Written November 27, 2026. Updated December 1, 2026 for a fresh thread and
 again December 1, 2026 after the owner-feedback round below. The section
 immediately below is current; later sections are historical record.
 
+## December 8, 2026 — council round 2: findings recorded, fixes pending
+
+Owner asked for round 2 on the same target (branch plus uncommitted round-1
+fixes, 9.5/10 bar). Five verdicts came back; the owner then stopped
+`deepseek-v4.1-flash` and `subq-savant-1.4-free` mid-round, so they have no
+round-2 score. Council for round 3 is `gpt-6-luna`, `glm-5.3-flash`,
+`deepseek-v4.1-flash`, `subq-savant-1.4-free` and `gemini-4-neon`; `hy4-flash`
+and `claude-sonnet-5-5` were temporary for this round only.
+
+| Member                 | Round 1 | Round 2 | Headline                                           |
+| ---------------------- | ------- | ------- | -------------------------------------------------- |
+| `hy4-flash`            | 8.5     | 9.0     | red suite ships, seal queue, route cursor test     |
+| `gpt-6-luna` (codex)   | 8       | 8.3     | seal queue settles early, cursor date validation   |
+| `glm-5.3-flash`        | 8       | 8.7     | encrypted filter misclassifies, silent 503s        |
+| `claude-sonnet-5-5`    | —       | 8.6     | secret still in HEAD, filter and scope regressions |
+| `gemini-4-neon`        | —       | 7.5     | recovery-authorized replacement unreachable        |
+| `deepseek-v4.1-flash`  | 7       | stopped | —                                                  |
+| `subq-savant-1.4-free` | 7       | stopped | —                                                  |
+
+No member found a plaintext path in any round. All round-1 fixes were verified
+present in code by at least two members.
+
+### Blocker
+
+- **QA credentials are still in `HEAD`.** `git grep eton-recovery-1 d57864a`
+  hits this doc at `:784`; the passphrase is at `:782`. They were introduced by
+  `c5c957f` and are still in `d57864a`. The removal exists only in the working
+  tree, so the earlier sentence in this doc claiming they live "before commit
+  `d57864a`" was wrong. No remote holds `HEAD`, so history can be rewritten at
+  no cost before the first push. Owner decision: purge history and rotate the
+  QA vault.
+
+### Regression introduced by round 1 — fix this first
+
+- **Recovery-key-authorized primary replacement is unreachable**
+  (`components/note/encryption/vault-controls.tsx:182-186`, `:703`). At
+  `d57864a`, `beginReplacement` called `rawUnlock()`, which read the shared
+  `recovery` state, so a user who unlocked with the recovery key could authorize
+  a replacement. Round 1 added `setRecovery(false)` to `openCredentials()` and
+  hardcoded `rawUnlock('primary')` in `beginReplacement`, and the credentials
+  dialog has no recovery-key input. A user who lost the passkey device or the
+  passphrase can unlock but can never replace the lost primary, which breaks the
+  plan contract that recovery can authorize replacement. The signed-rotation
+  specs miss it because they PATCH directly; `note-passkey.spec.ts:134-137`
+  carries a workaround comment for the missing field. Fix: an explicit
+  primary-versus-recovery-key choice in the credentials dialog, passed to
+  `rawUnlock`, instead of shared state.
+
+### High
+
+- **`pendingBlock` is invisible while locked** (`vault-controls.tsx:258-261`,
+  `:1403-1452`, `:1519-1522`, `:1645-1651`). After a signed PATCH loses its
+  acknowledgement and the page reloads, Retry / Check status / Forget render
+  only inside the unlocked credentials dialog, so a locked user cannot see or
+  reconcile an uncertain replacement. Fails `note-vault-replacement.spec.ts:310-313`.
+- **Malformed vault responses can abandon setup reconciliation**
+  (`lib/notes/encryption/storage.ts:360-386`,
+  `components/note/encryption/encrypted-workspace.tsx:744-775`,
+  `vault-controls.tsx:851`). `cachedVaultSchema` turns an invalid
+  `authorization` into `null` instead of rejecting it when
+  `authorizationVersion === 1`; `refresh()` sets the vault before
+  `matchesSetup()` runs, and `VaultControls` leaves setup mode on `if (!vault)`.
+- **The "Encrypted" filter misclassifies ordinary notes**
+  (`components/note/notes-collection.tsx:396-407`). The third clause
+  `(record && (record.noteId || record.baseline.id))` reads ordinary drafts, so
+  any ordinary note with a local draft is counted as encrypted. Drop the clause
+  and use `Boolean(saved?.isEncrypted ?? record?.baseline.isEncrypted)`.
+- **`note-vault-replacement.spec.ts` is red.** 3 passed / 5 failed with a
+  measured baseline of 2 passed / 5 failed at `d57864a`. Fix the 5, or mark them
+  `test.fixme` with a reason and an owner, before merge. Neon attributes them to
+  the two HIGH items above plus this one.
+
+### Medium
+
+- **Seal queue settles early** (`lib/notes/encryption/recovery.ts:126-159`),
+  reported by four members. The finalizer clears `running` outside `run()`, so
+  work enqueued in that microtask gap returns the old promise, the restart
+  failure is swallowed by `.catch(() => {})`, and `flush()` awaits only one
+  `running`. Fix: clear `running` in a `finally` inside `run()`, loop in
+  `flush()` until `running` and `pending` are both empty, add a unit test.
+- **Search-scope sentence is ungated** (`notes-collection.tsx:760-762`). It
+  renders for every user, including flags-off users with no vault. Gate it on
+  `encryptionVisible || encryptedFilter`.
+- **Encrypted filter hides pagination** (`notes-collection.tsx:498-504`,
+  `:831`), so a user with more than 50 notes sees only loaded encrypted notes.
+- **CSRF origin check depends on the proxy** (`lib/notes/encryption/server-http.ts:14`,
+  `app/api/note/sync/route.ts:16`). Three members recommend comparing against
+  `new URL(process.env.AUTH_URL).origin` when set, as
+  `server-passkeys.ts:80-83` already does, with a fallback for dev and tests.
+- **`matchesSetup` rotation trusts a server field** (`vault-controls.tsx:484`).
+  `rotated = current.lastOperationId !== candidate.setupId` is server-supplied,
+  so a hostile server can skip the primary-wrapper check. Fix: verify the
+  receipt for `lastOperationId`, or the signed intent against the pinned
+  authorization.
+- **All catch-all 503s are silent** (`server-http.ts:43-44` and every route's
+  `catch { retryable_error, 503 }`). Log server-side, error code and message
+  only, never a request body.
+- **`getVault` runs outside the `try`** in `app/api/note/sync/route.ts:21-32`, so
+  a transient database error on the stale-tab check throws an unhandled 500
+  instead of 503 `retryable_error`.
+- **Scope and merge risk**, raised by four members: about 140 files and 34k
+  lines, six migrations for an unreleased feature, about 10k lines of drizzle
+  snapshots, a 1,339-line process log as this doc, unwired rehearsal and
+  benchmark scripts, and a dev-only preview route that is the only reason
+  `isPreviewPath` exists. Also no `.github/` workflows, so the new
+  `test:notes:encryption*` scripts only run when someone runs them.
+
+### Low
+
+- Passkey insert: use `.onConflictDoNothing().returning()` instead of a
+  re-select, and compare `publicKey` (`server-passkeys.ts:244-271`).
+- `passkeyCeremony` maps any transaction error to `invalid_input`
+  (`server-passkeys.ts:307`).
+- The SQLSTATE 23505 handler skips the idempotency predicate that
+  `note-encryption.ts:195-203` uses, and is effectively unreachable because
+  `owned()` takes `FOR UPDATE` on the user row (`note-encryption.ts:250-252`).
+- Cursor: validate the calendar value, not only the shape, so a malformed date
+  returns 400 instead of 503 (`note-encryption.ts:30-42`). Add route-level tests
+  for a malformed cursor, the 51-row boundary and a `createdAt` tie-break.
+- `EncryptedList` has no `AbortController` and does up to 50 sequential
+  `fetchEncryptedNote` calls for blank-title cards
+  (`encrypted-workspace.tsx:186-262`, `:224-235`).
+- `app/[locale]/(note)/layout.tsx:26-27` adds one vault query per note-page
+  render for every signed-in user; gate on the flag first.
+- `encryptionVisible` is computed in three places; extract a helper with an
+  `exists` query.
+- Oversized bodies retry forever: `validateContent` allows more than
+  `MAX_NOTE_BYTES`, so `sealNote` throws and `scheduleSave` retries every 30 s
+  (`crypto.ts:97,127`).
+- Recovery-mode replacement buttons stay disabled until `entry` is non-empty,
+  although `rawUnlock` ignores it (`vault-controls.tsx:1567`).
+- The `reload_required` label says the refused request will not be resent; an
+  ordinary note draft is resent after a reload.
+- `trust/privacy/page.tsx` still shows "Last Update Date: July, 11 2023" and
+  describes encrypted notes while the flags are off.
+- `Boolean(record.noteId || record.baseline.id)` also exists on main in the
+  search-override context; only its reuse in the new filter is a defect.
+
+### Refuted in round 2
+
+- glm's cursor-precision finding: it claimed `to_char(..., 'US')` emits only
+  millisecond precision, so the keyset predicate could skip rows permanently.
+  Measured on the dev database, `to_char(now() AT TIME ZONE 'UTC', ...US...)`
+  returns six real microsecond digits, all 54 `notes.created_at` values carry
+  non-zero microseconds, and the predicate casts back with `::timestamptz`
+  (`note-encryption.ts:384`). No row can fall between an anchor and its own
+  cursor value.
+
+### Test coverage gaps named in round 2
+
+`encryptedMutation` error mapping, the 23505 path, the passkey insert conflict,
+HTTP 426 `reload_required` for a vault owner without the protocol header, the
+seal-queue restart window, the `/eton` Encrypted filter and scope notice, and the
+route-level cursor cases.
+
+### Round 1 verification (still the current state of the tree)
+
+`pnpm lint` PASS. `pnpm test:notes:encryption` 24 + 2 PASS. `pnpm test:notes`
+87 pass on a disposable `_test` database; `note-sync` + `note-save-queue` 57
+pass; `test:notes:encryption:server` 8 pass. Browser suites against a dev
+server: 58 passed / 0 failed / 3 skipped. `note-encryption-release.spec` against
+a production build: 4 passed. `note-vault-replacement.spec`: 3 passed / 5 failed
+against the 2/5 baseline.
+
+### Owner decisions, still open
+
+| Decision                                              | Member lean                                                                            |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Purge credential history and rotate the QA vault      | all five: do both before the PR                                                        |
+| Trashed encrypted note with unsaved local checkpoints | keep the cards; glm adds prune after the trash deadline                                |
+| Discard action on local-only draft cards              | add it, behind a confirmation                                                          |
+| App-wide `reloadOnOnline={false}`                     | keep; add a comment, and hy4 wants a "new version, reload" affordance                  |
+| Dead `quarantined` status                             | four say remove; neon says keep the read-side guards and mark it reserved              |
+| Docs, rehearsal scripts, preview route                | split the preview route and unwired scripts; keep plan, operator handoff and readiness |
+| CSRF origin check                                     | compare against the `AUTH_URL` origin                                                  |
+
+### Next steps, in order
+
+1. Fix the recovery-authorized replacement regression.
+2. Fix `pendingBlock` while locked, the `cachedVaultSchema`/`refresh`
+   authorization coupling, and bring `note-vault-replacement.spec.ts` to green
+   or explicitly quarantine the 5 failures.
+3. Fix the encrypted filter predicate, gate the scope sentence, restore
+   pagination under the filter.
+4. Fix the seal queue and add its test; add the cursor and route tests.
+5. Apply the `AUTH_URL` origin check, server-side error logging, the
+   `getVault` try boundary, and the low items.
+6. Get the owner's decisions, purge history, rotate the QA vault, then commit
+   and run round 3 with the five-member council.
+
+## December 8, 2026 — council round 1 on the branch diff vs main
+
+Owner asked for a council to judge `git diff origin/main...HEAD` (merge base
+`9137a78`, 33 commits, 135 files, about 33,600 insertions) with a target of
+9.5/10 from every member before the PR. Five members ran read-only, high
+reasoning; `beam-contributor` could not run because its provider trains on
+request data and the org privacy setting blocks it.
+
+| Member                 | Score | Headline                                                     |
+| ---------------------- | ----- | ------------------------------------------------------------ |
+| `hy4-flash`            | 8.5   | credentials in doc, `sendReplacement` ignores PATCH status   |
+| `gpt-6-luna` (codex)   | 8     | no code findings; runtime checks owed                        |
+| `glm-5.3-flash`        | 8     | stale-tab 426, CSRF origin, app-wide `reloadOnOnline`, scope |
+| `deepseek-v4.1-flash`  | 7     | credentials blocker, list ordering, terminal `TypeError`     |
+| `subq-savant-1.4-free` | 7     | list ordering, setup/replacement edges, search, migration    |
+
+No member found a plaintext path to the server, SSR HTML, logs, search index or
+service-worker precache.
+
+### Findings being fixed now
+
+- **Committed QA credentials (blocker, deepseek + hy4).** The passphrase and a
+  checksum-valid recovery key were in this doc, added by `c5c957f`. Removed from
+  the working tree. History purge and QA vault rotation are owner decisions.
+- **Encrypted list ordering (high, deepseek + savant).** `headers()` ordered by
+  `desc(notes.id)` while encrypted IDs are `crypto.randomUUID()`, so order was
+  arbitrary. Fix: order `(createdAt desc, id desc)` with a cursor carrying both.
+- **Stale-tab 426 (medium, glm + deepseek).** `/api/note/sync` returns
+  `reload_required` with 426, `SyncResult` lacks the status and
+  `session-sync.ts:71` casts the body. Only pre-deploy tabs hit it.
+- **Terminal `TypeError` (medium, deepseek).** `encryptedMutation` mapped any
+  repository `TypeError` to `invalid_input`, which the editor treats as a
+  terminal refusal. Only body-reader errors may map to 400/413.
+- **Search contract (medium, deepseek + savant).**
+  `docs/note-encryption-plan.md` section 1 requires a persistent explanation near
+  search and a separate encrypted-note filter; neither exists.
+- **Vault setup and replacement edges (medium, savant + deepseek + hy4).**
+  `matchesSetup` never compares `primaryWrapper`; `rawUnlock` reuses stale
+  `recovery` state; setup ignores `passkey_assertion_required`;
+  `sendReplacement` ignores the PATCH status for passphrase wrappers; a reload
+  during the backup stage strands setup.
+- **Low:** `assertOrdinaryDraft` checks the wrong shape; `RecoverySealQueue` can
+  strand pending work; the encrypted collection link renders while both flags
+  are off; a theme-only new draft is discarded; a create-conflict does not adopt
+  the server note id; the title-decryption scan has no abort; a concurrent
+  `setup` surfaces as 503; the passkey credential insert result is ignored;
+  `quarantined` is never written; `AUTH_URL` was documented empty.
+
+### Done in this round by the orchestrator
+
+- Removed the QA passphrase and recovery key from this doc.
+- `.env.example`: `AUTH_URL` now documents that it is required for passkeys and
+  must equal the request origin.
+- `docs/note-encryption-release-readiness.md`: the "Historical replacement
+  hold" section now carries a superseded banner, because it still claimed that
+  no repository operation replaces a primary wrapper.
+- `docs/note-encryption-operator-handoff.md` already carries the legacy
+  `is_encrypted` preflight and refusal runbook, so the migration finding needs
+  no new doc.
+
+### Fix round 1 applied (uncommitted)
+
+Three implementation delegates on disjoint file sets, plus the orchestrator's
+docs lane. Nothing committed.
+
+- **Ordering (high):** `db/repositories/note-encryption.ts` `headers()` now
+  orders `createdAt desc, id desc` and pages with an opaque `createdAt|id`
+  tuple cursor; `app/api/note-encryption/route.ts` validates and builds it.
+  Both client call sites are unchanged because the cursor stays one string.
+  `scripts/note-encryption-server.test.ts` covers tuple ordering, cursor parse,
+  anchor-row deletion and a malformed cursor.
+- **Error mapping:** `lib/notes/encryption/server-http.ts` isolates the body
+  read; only read/parse errors map to 400/413, every operation error stays
+  `retryable_error` 503.
+- **Concurrent setup:** unique-violation (SQLSTATE 23505) now returns
+  `{status: 'conflict', vault}` instead of 503.
+- **Passkey insert:** `server-passkeys.ts` verifies the credential row exists
+  after `onConflictDoNothing()` and returns `unavailable` otherwise.
+- **Stale-tab 426:** `reload_required` added to `SyncResult`
+  (`lib/notes/sync.ts`), made terminal in `lib/notes/session-sync.ts`
+  (clears the refused flight, persists browser work, never reschedules), added
+  to `types/note.ts`, and surfaced with a reload action in
+  `components/note/note-sync-actions.tsx` plus
+  `components/note/note-save-status.tsx`. New copy: "Reload app" / "Tải lại ứng
+  dụng".
+- **Vault setup and replacement:** `matchesSetup` compares the primary wrapper,
+  but only while the vault still sits on the setup's own operation; an accepted
+  signed replacement moves `lastOperationId`, so a rotated primary still
+  reconciles. `rawUnlock` takes the method explicitly and `recovery` resets in
+  `openCredentials` and `clearSecrets`. Setup retries on
+  `passkey_assertion_required`. `sendReplacement` parses the PATCH status for
+  every wrapper type. A reload before verification discards the candidate.
+- **Product:** `assertOrdinaryDraft` checks the route shape; `RecoverySealQueue`
+  restarts when work is pending after a drain; the encrypted collection link is
+  gated on enrollment-or-vault via a server prop in
+  `app/[locale]/(note)/layout.tsx`; a theme-only new draft is kept; a
+  create-conflict adopts the server note id; the search explanation and the
+  separate "Encrypted" filter from the plan contract were added; the
+  title-decryption scan has an `AbortController`.
+- **New regression test:** `note-vault-replacement.spec.ts` "setup retry refuses
+  a substituted primary wrapper with no accepted operation". It passes with the
+  rotation-aware check and fails without it.
+
+### Baseline discovered this round
+
+`scripts/browser/note-vault-replacement.spec.ts` fails 5 tests at `d57864a`
+too (2 passed / 5 failed at HEAD, 3 passed / 5 failed with this round). Those 5
+are pre-existing and unrelated to the round; they were never recorded before.
+Still open.
+
+### Verification so far
+
+`pnpm lint` PASS. `pnpm test:notes:encryption` 24 + 2 PASS. The server delegate
+also ran `pnpm test:notes` against a disposable `_test` database: 87 pass, plus
+`note-sync` + `note-save-queue` 57 pass and `test:notes:encryption:server` 8
+pass.
+
+Browser matrix after the fix round, against `pnpm dev`: **58 passed / 0 failed
+/ 3 skipped** (env-gated) — `note-encryption.spec`, keyboard, navigation,
+passkey, `note-encryption-stress.spec`, `note-close.spec`,
+`note-card-colors.spec`, `note-sidebar.spec`. `note-encryption-release.spec`
+against a fresh production build: **4 passed**.
+
+`note-vault-replacement.spec`: 3 passed / 5 failed, against a measured baseline
+of 2 passed / 5 failed at `d57864a`. The extra pass is the new substitution
+test; the 5 failures are pre-existing and still open.
+
+### Owner decisions still open
+
+Beam substitute or privacy setting; history purge and QA vault rotation;
+trashed-note local-checkpoint policy; discard action on local-only cards;
+app-wide `reloadOnOnline={false}`; removal of the dead `quarantined` status;
+splitting docs, rehearsal scripts and the preview route out of the PR.
+
 ## December 8, 2026 — council round on offline card dedupe, Option A applied
 
 Owner asked for a council on the optional dedupe item, then a re-run of the
@@ -779,9 +1103,16 @@ The owner confirmed the QA vault is agent-owned; it was reset this thread and
 re-enrolled with a known kit so agents can unlock it. Local dev database
 only — treat as throwaway test credentials.
 
-- [QA test credentials redacted during history cleanup]
-- Old qa vault rows (note_vaults + encrypted notes) were deleted server-side
-  before re-enrollment; leftover trash items age out via retention.
+- The passphrase and recovery key were recorded here until December 8, 2026.
+  A council review flagged them as committed secrets, so they were removed.
+  Provision QA vault credentials out of band; never write them into this repo,
+  a doc, a commit message or a test fixture.
+- The QA vault enrolled from those credentials must be rotated: delete its
+  `note_vaults` rows and encrypted notes server-side, then re-enroll. Old trash
+  items age out via retention.
+- The removed values are still in commits `c5c957f` and `d57864a`; only the
+  working tree is clean. See the round 2 section above for the owner's decision
+  on purging them.
 
 ### Open question / next steps
 

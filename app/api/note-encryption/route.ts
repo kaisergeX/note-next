@@ -1,5 +1,8 @@
 import type {NextRequest} from 'next/server'
-import {canonicalIdSchema} from '~/lib/notes/encryption/protocol'
+import {
+  encryptedHeaderCursor,
+  parseEncryptedHeaderCursor,
+} from '~/db/repositories/note-encryption'
 import {
   encryptionAuth,
   encryptionReply,
@@ -9,7 +12,7 @@ export async function GET(request: NextRequest) {
   const access = await encryptionAuth(request)
   if (access.error) return access.error
   const before = request.nextUrl.searchParams.get('before')
-  if (before && !canonicalIdSchema.safeParse(before).success)
+  if (before && !parseEncryptedHeaderCursor(before))
     return encryptionReply({status: 'invalid_input'}, 400)
   try {
     const rows = await encryptionRepository.headers(
@@ -17,10 +20,14 @@ export async function GET(request: NextRequest) {
       before,
       request.nextUrl.searchParams.get('trash') === 'true',
     )
+    const last = rows[49]
     return encryptionReply({
       status: 'success',
       notes: rows.slice(0, 50),
-      nextCursor: rows.length > 50 ? rows[49].id : null,
+      nextCursor:
+        rows.length > 50 && last
+          ? encryptedHeaderCursor(last.createdOrder, last.id)
+          : null,
     })
   } catch {
     return encryptionReply({status: 'retryable_error'}, 503)

@@ -208,9 +208,12 @@ export class NoteSyncSession {
     return Boolean(
       (this.record.conflict && !this.resolutionPending) ||
       this.record.unavailable ||
-      ['unauthenticated', 'invalid_input', 'account_changed'].includes(
-        this.state.syncStatus ?? '',
-      ),
+      [
+        'unauthenticated',
+        'invalid_input',
+        'reload_required',
+        'account_changed',
+      ].includes(this.state.syncStatus ?? ''),
     )
   }
 
@@ -498,6 +501,7 @@ export class NoteSyncSession {
           'invalid_input',
           'unauthenticated',
           'account_changed',
+          'reload_required',
           'retryable_error',
         ].includes(result.status)
       )
@@ -529,6 +533,16 @@ export class NoteSyncSession {
             Math.min(60000, 2000 * 2 ** this.failures) + Math.random() * 1000,
           ),
         )
+      return
+    }
+    if (result.status === 'reload_required') {
+      // A stale client must reload before it may send this write again. Keep the
+      // browser copy and never schedule an automatic resend.
+      this.record.flight = undefined
+      this.record.resolution = undefined
+      this.failures = 0
+      this.publish({syncStatus: 'reload_required'})
+      await this.persist()
       return
     }
     this.record.flight = undefined

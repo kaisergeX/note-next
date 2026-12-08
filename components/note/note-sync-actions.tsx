@@ -26,9 +26,11 @@ export default function NoteSyncActions({
   onExport: () => void
 }) {
   const t = useTranslations('note.recovery')
+  const encryptionT = useTranslations('note.encryptedEditor')
   const status = session?.syncStatus
   const conflict = Boolean(session?.conflict)
   const unavailable = status === 'unavailable'
+  const reload = status === 'reload_required'
   const failed =
     status === 'failed' ||
     status === 'unauthenticated' ||
@@ -36,7 +38,7 @@ export default function NoteSyncActions({
     status === 'account_changed'
   const retryable = failed || status === 'local'
   const exportable =
-    conflict || unavailable || session?.storageFailed || retryable
+    conflict || unavailable || reload || session?.storageFailed || retryable
   const actionClass = 'h-auto min-h-10 max-w-full whitespace-normal'
   if (!exportable && !hasVersions) return null
 
@@ -57,7 +59,22 @@ export default function NoteSyncActions({
           {t('unavailable')}
         </p>
       )}
+      {reload && (
+        <p className="text-destructive text-sm" role="alert">
+          {encryptionT('reload_required')}
+        </p>
+      )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {reload && (
+          <Button
+            className={actionClass}
+            size="sm"
+            disabled={disabled}
+            onClick={() => window.location.reload()}
+          >
+            {encryptionT('reload')}
+          </Button>
+        )}
         {conflict && (
           <Button
             className={actionClass}

@@ -92,8 +92,15 @@ export function exportDrafts(records: RecoveryDraft[]) {
 }
 
 function assertOrdinaryDraft(record: RecoveryDraft) {
+  const route = 'route' in record ? record.route : null
+  const encryptedRoute =
+    route !== null &&
+    typeof route === 'object' &&
+    ('capturedEpoch' in route ||
+      ('mode' in route && route.mode === 'encrypted'))
   if (
-    record.baseline.isEncrypted ||
+    encryptedRoute ||
+    record.baseline?.isEncrypted ||
     record.conflict?.isEncrypted ||
     'envelope' in record ||
     'capturedEpoch' in record ||

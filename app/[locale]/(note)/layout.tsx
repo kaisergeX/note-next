@@ -3,6 +3,7 @@ import {NextIntlClientProvider} from 'next-intl'
 import {getMessages, getTranslations} from 'next-intl/server'
 import {ViewTransition} from 'react'
 import NoteCollectionLayout from '~/components/note/note-collection-layout'
+import {encryptionRepository} from '~/lib/notes/encryption/server-http'
 import {requireAuth} from '~/server-utils'
 import {genRandom} from '~/util'
 import NoteQueryProvider from '~/components/note/note-query-provider'
@@ -22,6 +23,9 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function NoteLayout({children}: LayoutProps<'/[locale]'>) {
   const {userInfo} = await requireAuth()
   const noteMessages = (await getMessages()).note
+  const encryptionVisible =
+    process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED === 'true' ||
+    Boolean(await encryptionRepository.getVault(userInfo.id))
 
   return (
     <NextIntlClientProvider messages={{note: noteMessages}}>
@@ -29,6 +33,7 @@ export default async function NoteLayout({children}: LayoutProps<'/[locale]'>) {
         <NoteQueryProvider key={userInfo.id} ownerId={userInfo.id}>
           <NoteCollectionLayout
             ownerId={userInfo.id}
+            encryptionVisible={encryptionVisible}
             creationLabel={genRandom(noteMessages.creation)}
           >
             {children}

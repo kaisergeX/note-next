@@ -533,6 +533,7 @@
       "signIn": "Đăng nhập",
       "recovery_error": "Không thể mở phiên bản đã chọn trên trình duyệt.",
       "recoveryFailure": "Thử mở lại phiên bản này hoặc đóng để chọn bản khác trên trình duyệt. Các bản khác được giữ lại.",
+      "reload": "Tải lại ứng dụng",
       "retryOpen": "Thử mở lại",
       "save": "Đồng bộ ngay",
       "close": "Đóng",

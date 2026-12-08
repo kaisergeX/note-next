@@ -38,10 +38,12 @@ function readPin() {
 export default function NoteCollectionLayout({
   children,
   ownerId,
+  encryptionVisible = false,
 }: {
   children: ReactNode
   creationLabel: string
   ownerId: string
+  encryptionVisible?: boolean
 }) {
   const t = useTranslations('note')
   const locale = useLocale()
@@ -103,11 +105,15 @@ export default function NoteCollectionLayout({
       : IconHistory
   const collections = [
     {href: '/eton', label: t('collections.all'), Icon: IconNotebook},
-    {
-      href: '/collection/encrypted',
-      label: t('collections.encrypted'),
-      Icon: IconLock,
-    },
+    ...(encryptionVisible
+      ? [
+          {
+            href: '/collection/encrypted',
+            label: t('collections.encrypted'),
+            Icon: IconLock,
+          },
+        ]
+      : []),
     {
       href: '/collection/trash',
       label: t('collections.deleted'),
@@ -120,6 +126,7 @@ export default function NoteCollectionLayout({
       currentHref={currentHref}
       expanded={pinned}
       onToggle={togglePin}
+      showEncryption={encryptionVisible}
     >
       <div className="flex min-h-0 flex-1 flex-col p-4 lg:p-6">
         {isNoteList && <h1 className="sr-only">{currentLabel}</h1>}

@@ -144,6 +144,52 @@ test('setup retry recognizes its saved recovery kit after a signed primary rotat
   ).toBeVisible()
 })
 
+test('setup retry refuses a substituted primary wrapper with no accepted operation', async ({
+  page,
+}) => {
+  await prepareSetup(page)
+  await page.route('**/api/note-vault', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const response = await route.fetch()
+    expect((await response.json()).status).toBe('success')
+    await route.abort('failed')
+  })
+  await page.getByRole('button', {name: v.activate, exact: true}).click()
+  await expect(
+    page.getByRole('alert').filter({hasText: v.failed}),
+  ).toBeVisible()
+  await page.unroute('**/api/note-vault')
+  // The retry sees a conflict whose primary wrapper changed while the vault
+  // still sits on this setup's own operation, so no rotation explains it.
+  await page.route('**/api/note-vault', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const current = (await (await page.request.get('/api/note-vault')).json())
+      .vault as ConfirmedVault
+    const ciphertext = current.primaryWrapper.ciphertext
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'conflict',
+        vault: {
+          ...current,
+          primaryWrapper: {
+            ...current.primaryWrapper,
+            ciphertext:
+              ciphertext.slice(0, -1) + (ciphertext.endsWith('A') ? 'B' : 'A'),
+          },
+        },
+      }),
+    })
+  })
+  await page.getByRole('button', {name: v.retrySetup, exact: true}).click()
+  await expect(
+    page.getByRole('alert').filter({hasText: v.failed}),
+  ).toBeVisible()
+  await expect(page.getByText(v.reconciled, {exact: true})).toHaveCount(0)
+  await expect(page.getByLabel(v.passphrase, {exact: true})).toHaveCount(0)
+})
+
 for (const competingSetup of [false, true]) {
   test(`a lost setup acknowledgement distinguishes ${competingSetup ? 'a competing setup' : 'the saved recovery kit'}`, async ({
     page,

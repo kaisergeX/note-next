@@ -6,7 +6,11 @@ import {openSearchTestDatabase} from './note-search-test-db'
 import {usersTable} from '../db/schema/users'
 import {notesTable} from '../db/schema/notes'
 import {noteVaultsTable} from '../db/schema/note-vaults'
-import {createNoteEncryptionRepository} from '../db/repositories/note-encryption'
+import {
+  createNoteEncryptionRepository,
+  encryptedHeaderCursor,
+  parseEncryptedHeaderCursor,
+} from '../db/repositories/note-encryption'
 import {createAccountRepository} from '../db/repositories/account'
 import {createNoteRepository} from '../db/repositories/notes'
 import {
@@ -108,6 +112,59 @@ function write(vaultId: string, noteId: string) {
     },
   }
 }
+
+test('header pages use a creation-time tuple cursor that survives anchor deletion', async () => {
+  const f = await fixture()
+  const enrollment = process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
+  const creation = process.env.NOTE_ENCRYPTION_CREATION_ENABLED
+  try {
+    process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED = 'true'
+    process.env.NOTE_ENCRYPTION_CREATION_ENABLED = 'true'
+    assert.equal((await repo.setup(f.owner.id, f.setup)).status, 'success')
+    const ids = [randomUUID(), randomUUID(), randomUUID()]
+    const createdAt = [
+      '2026-01-01T00:00:00.000000Z',
+      '2026-01-02T00:00:00.000000Z',
+      '2026-01-03T00:00:00.000000Z',
+    ]
+    for (const [index, noteId] of ids.entries()) {
+      assert.equal(
+        (await repo.write(f.owner.id, noteId, write(f.setup.vaultId, noteId)))
+          .status,
+        'success',
+      )
+      await db
+        .update(notesTable)
+        .set({createdAt: new Date(createdAt[index])})
+        .where(eq(notesTable.id, noteId))
+    }
+    const first = await repo.headers(f.owner.id, null, false)
+    assert.deepEqual(
+      first.map((row) => row.id),
+      [ids[2], ids[1], ids[0]],
+    )
+    const cursor = encryptedHeaderCursor(first[0].createdOrder, first[0].id)
+    assert.deepEqual(parseEncryptedHeaderCursor(cursor), {
+      createdAt: first[0].createdOrder,
+      id: first[0].id,
+    })
+    assert.equal(parseEncryptedHeaderCursor(ids[0]), null)
+    // The cursor carries the boundary values, not a live anchor row.
+    await db.delete(notesTable).where(eq(notesTable.id, ids[2]))
+    assert.deepEqual(
+      (await repo.headers(f.owner.id, cursor, false)).map((row) => row.id),
+      [ids[1], ids[0]],
+    )
+    assert.deepEqual(await repo.headers(f.owner.id, ids[0], false), [])
+  } finally {
+    if (enrollment === undefined)
+      delete process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
+    else process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED = enrollment
+    if (creation === undefined)
+      delete process.env.NOTE_ENCRYPTION_CREATION_ENABLED
+    else process.env.NOTE_ENCRYPTION_CREATION_ENABLED = creation
+  }
+})
 
 test('signed replacement receipts preserve historical results, immutable state, and closed-rollout recovery', async () => {
   const f = await fixture()

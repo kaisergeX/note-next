@@ -55,5 +55,6 @@ export type SyncResult =
         | 'invalid_input'
         | 'unauthenticated'
         | 'account_changed'
+        | 'reload_required'
         | 'retryable_error'
     }

@@ -254,7 +254,21 @@ export async function passkeyCeremony(
             provisionalExpiresAt: sql`now() + interval '24 hours'`,
           })
           .onConflictDoNothing()
-        return {status: 'success', credentialId: c.id}
+        const [stored] = await tx
+          .select({credentialId: credentials.credentialId})
+          .from(credentials)
+          .where(
+            and(
+              eq(credentials.ownerId, ownerId),
+              eq(credentials.credentialId, c.id),
+              eq(credentials.vaultId, challenge.vaultId),
+              eq(credentials.rpId, rpID),
+            ),
+          )
+          .limit(1)
+        return stored
+          ? {status: 'success', credentialId: c.id}
+          : {status: 'unavailable'}
       }
       if (challenge.credentialId !== v.response.id)
         return {status: 'invalid_input'}

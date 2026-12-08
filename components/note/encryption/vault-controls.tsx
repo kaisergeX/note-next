@@ -180,7 +180,10 @@ export const VaultControls = forwardRef<
     ref,
     () => ({
       openCredentials() {
-        if (active && details && !busy) setCredentialsOpen(true)
+        if (active && details && !busy) {
+          setRecovery(false)
+          setCredentialsOpen(true)
+        }
       },
     }),
     [active, busy, details],
@@ -223,10 +226,20 @@ export const VaultControls = forwardRef<
       setAtVerify(false)
       setCopyState('idle')
       try {
+        // The backup step owns key material that is never persisted, so a
+        // candidate reloaded before either check cannot resume: start over.
         const stored = sessionStorage.getItem(storageKey)
         if (stored) {
           const value = vaultCandidateSchema.parse(JSON.parse(stored))
-          if (value.ownerId === ownerId) setCandidate(value)
+          if (value.ownerId === ownerId) {
+            if (
+              !value.submitted &&
+              !value.primaryChecked &&
+              !value.recoveryChecked
+            )
+              sessionStorage.removeItem(storageKey)
+            else setCandidate(value)
+          }
         }
         const savedReplacement = sessionStorage.getItem(
           `${storageKey}:replacement`,
@@ -268,6 +281,7 @@ export const VaultControls = forwardRef<
       setEntry('')
       setReveal(false)
       setSetupReveal(false)
+      setRecovery(false)
       setCopyState('idle')
     }
     document.addEventListener('visibilitychange', clear)
@@ -464,12 +478,19 @@ export const VaultControls = forwardRef<
       : null
     if (vaultId !== candidate.vaultId && setupId !== candidate.setupId)
       return false
+    // A signed replacement accepted after this setup moves lastOperationId and
+    // legitimately changes the primary wrapper. An unexplained primary change
+    // while the vault still sits on this setup's operation is a substitution.
+    const rotated = current.lastOperationId !== candidate.setupId
     // A known setup with missing or inconsistent pinned fields can be retried.
     if (
       vaultId !== candidate.vaultId ||
       setupId !== candidate.setupId ||
       JSON.stringify(recovery) !==
         JSON.stringify(vaultWrapperSchema.parse(candidate.recoveryWrapper)) ||
+      (!rotated &&
+        JSON.stringify(primary) !==
+          JSON.stringify(vaultWrapperSchema.parse(candidate.primaryWrapper))) ||
       JSON.stringify(installedAuthorization) !==
         JSON.stringify(savedAuthorization)
     )
@@ -505,7 +526,7 @@ export const VaultControls = forwardRef<
       if (!candidate?.primaryChecked || !candidate.recoveryChecked) return
       const pending = {...candidate, submitted: true}
       save(pending)
-      const result = await submitSetup({
+      const body = {
         setupId: pending.setupId,
         vaultId: pending.vaultId,
         primaryWrapper: pending.primaryWrapper,
@@ -513,8 +534,17 @@ export const VaultControls = forwardRef<
         ...(pending.authorization
           ? {authorizationVersion: 1, authorization: pending.authorization}
           : {}),
-      })
+      }
+      const binding = pending.primaryWrapper.passkeyBinding
+      let result = await submitSetup(body)
       check(version)
+      if (binding && result.status === 'passkey_assertion_required') {
+        const output = await assertPasskey(pending.vaultId, binding)
+        output.fill(0)
+        check(version)
+        result = await submitSetup(body)
+        check(version)
+      }
       if (result.status === 'passkey_unavailable') {
         save({...pending, submitted: false, primaryChecked: false})
         setAtVerify(true)
@@ -633,23 +663,29 @@ export const VaultControls = forwardRef<
         body: JSON.stringify(request),
       })
     const binding = request.primaryWrapper.passkeyBinding
-    const passkeyStatus = async (response: Response) =>
-      binding && response.ok
-        ? (await response.json().catch(() => null))?.status
-        : null
+    const patchStatus = async (response: Response) =>
+      (await response.json().catch(() => null))?.status
     let response = await patch()
-    let status = await passkeyStatus(response)
+    let status = await patchStatus(response)
     check(version)
     if (binding && status === 'passkey_assertion_required') {
       const output = await assertPasskey(request.vaultId, binding)
       output.fill(0)
       check(version)
       response = await patch()
-      status = await passkeyStatus(response)
+      status = await patchStatus(response)
       check(version)
     }
     if (status === 'passkey_unavailable') {
       setError(t('replacementPasskeyExpired'))
+      return
+    }
+    if (
+      status === 'disabled' ||
+      status === 'invalid_input' ||
+      status === 'retryable_error'
+    ) {
+      setError(t('failed'))
       return
     }
     await reconcileSigned(request, version, fresh)
@@ -664,7 +700,7 @@ export const VaultControls = forwardRef<
       )
         return
       const authorization = authorizationSchema.parse(vault.authorization)
-      const raw = await rawUnlock()
+      const raw = await rawUnlock('primary')
       try {
         check(version)
         const created = await createReplacementCandidate(
@@ -735,16 +771,17 @@ export const VaultControls = forwardRef<
         )
       }
     })
-  async function rawUnlock() {
+  async function rawUnlock(method: 'primary' | 'recovery') {
     if (!vault) throw new Error('Missing vault')
-    const secret = recovery
-      ? await decodeRecoveryKey(entry)
-      : vault.primaryWrapper.purpose === 'passkey'
-        ? await assertPasskey(vault.id, vault.primaryWrapper.passkeyBinding!)
-        : entry
+    const secret =
+      method === 'recovery'
+        ? await decodeRecoveryKey(entry)
+        : vault.primaryWrapper.purpose === 'passkey'
+          ? await assertPasskey(vault.id, vault.primaryWrapper.passkeyBinding!)
+          : entry
     try {
       return await unwrapRoot(
-        recovery ? vault.recoveryWrapper : vault.primaryWrapper,
+        method === 'recovery' ? vault.recoveryWrapper : vault.primaryWrapper,
         secret,
       )
     } finally {
@@ -755,7 +792,7 @@ export const VaultControls = forwardRef<
     run(async (version) => {
       if (!vault || active) return
       const epoch = currentVaultEpoch(),
-        raw = await rawUnlock()
+        raw = await rawUnlock(recovery ? 'recovery' : 'primary')
       try {
         const root = await importRoot(raw)
         check(version)
