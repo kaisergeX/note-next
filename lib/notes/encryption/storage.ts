@@ -313,7 +313,8 @@ export async function clearEncryptedRecovery(
   ownerId: string,
   id: string,
   generation: number,
-) {
+): Promise<boolean> {
+  let deleted = false
   await locked(ownerId, () =>
     db.transaction('rw', db.headers, db.payloads, db.modes, async () => {
       const header = await db.headers.get(id)
@@ -333,9 +334,11 @@ export async function clearEncryptedRecovery(
       }
       await db.headers.delete(id)
       await db.payloads.delete(id)
+      deleted = true
     }),
   )
-  changed()
+  if (deleted) changed()
+  return deleted
 }
 export async function clearEncryptedAccountStorage(ownerId: string) {
   const remove = () =>

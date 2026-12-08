@@ -2,7 +2,7 @@
 
 **Current implementation (November 18).** Root-protected signed replacement is implemented for atomically enrolled authorization-version-1 vaults. Legacy version-0 vaults retain unlock and recovery without replacement. The assessment below records the historical engineering design. Independent specialist review remains open. [Current scope and evidence](release-readiness.md#current-pr-scope)
 
-Date: 2026-11-17. Scope: local, design-only defensive review of the [wrapper assessment summary](../archive/note-encryption/build-history.md#primary-wrapper-authorization-assessment), [release ledger](release-readiness.md), `db/repositories/note-encryption.ts`, `db/schema/note-vaults.ts`, `lib/notes/encryption/{protocol,candidate,runtime,server-http}.ts`, `app/api/note-vault/route.ts` and replacement preparation/confirmation in `components/note/encryption/vault-controls.tsx`.
+Date: 2026-11-17. Scope: local, design-only defensive review of the [wrapper assessment summary](../archive/note-encryption/build-history.md), [release ledger](release-readiness.md), `db/repositories/note-encryption.ts`, `db/schema/note-vaults.ts`, `lib/notes/encryption/{protocol,candidate,runtime,server-http}.ts`, `app/api/note-vault/route.ts` and replacement preparation/confirmation in `components/note/encryption/vault-controls.tsx`.
 
 **The production and real-note beta verdict remains NO-GO.** This engineering peer review recommends advancing the root-protected signing key to independent protocol review. The behavior tests in the release ledger cover the current application. The standalone probe below checks primitive interoperability. Security approval and rollout are still pending.
 

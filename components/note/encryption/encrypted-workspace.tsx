@@ -148,7 +148,8 @@ function EncryptedList({
   const [local, setLocal] = useState<RecoveryHeader[]>([])
   const [offset, setOffset] = useState(0)
   const [before, setBefore] = useState<string | null>(null)
-  const [error, setError] = useState(false)
+  const [localError, setLocalError] = useState(false)
+  const [remoteError, setRemoteError] = useState(false)
   const [retry, setRetry] = useState(0)
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null)
   const [trashPending, setTrashPending] = useState(false)
@@ -156,15 +157,23 @@ function EncryptedList({
   const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null)
   const [discardPending, setDiscardPending] = useState(false)
   const [discardErrorId, setDiscardErrorId] = useState<string | null>(null)
+  const discardConfirmButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (confirmDiscardId)
+      requestAnimationFrame(() => discardConfirmButton.current?.focus())
+  }, [confirmDiscardId])
   useEffect(() => {
     let active = true
     void listEncryptedRecovery(ownerId, offset, 50)
       .then((records) => {
-        if (active) setLocal(records)
+        if (active) {
+          setLocalError(false)
+          setLocal(records)
+        }
       })
       .catch(() => {
         if (active) {
-          setError(true)
+          setLocalError(true)
           pendingFocus.current = null
         }
       })
@@ -269,13 +278,13 @@ function EncryptedList({
       )
       await Promise.all(workers)
       if (active && !controller.signal.aborted) {
-        setError(false)
+        setRemoteError(false)
         setPage({rows, next: nextCursor})
       }
     }
     void load().catch(() => {
       if (active) {
-        setError(true)
+        setRemoteError(true)
         pendingFocus.current = null
       }
     })
@@ -311,7 +320,8 @@ function EncryptedList({
   // When the server list cannot load, the browser copies are all the user has,
   // so synced checkpoints must stay reachable. They hide again once the list
   // loads, which is what keeps trashed notes from resurfacing as ghost cards.
-  const listUnavailable = error && !page
+  const hasError = localError || remoteError
+  const listUnavailable = remoteError && !page
   const ids = [
     ...syncedIds,
     ...(listUnavailable
@@ -346,12 +356,26 @@ function EncryptedList({
       setTrashPending(false)
     }
   }
+  const canDiscardLocal = (row: RecoveryHeader) =>
+    unlocked &&
+    row.noteId === null &&
+    row.mutationId === null &&
+    row.status === 'local'
   const discardLocalDraft = async (row: RecoveryHeader) => {
+    if (!canDiscardLocal(row)) return
     setDiscardPending(true)
     setDiscardErrorId(null)
     try {
-      await clearEncryptedRecovery(ownerId, row.id, row.generation)
+      const deleted = await clearEncryptedRecovery(
+        ownerId,
+        row.id,
+        row.generation,
+      )
       window.dispatchEvent(new Event('encrypted-notes-changed'))
+      if (!deleted) {
+        setDiscardErrorId(row.id)
+        return
+      }
       setConfirmDiscardId(null)
       pendingFocus.current = 'local'
     } catch {
@@ -361,7 +385,7 @@ function EncryptedList({
     }
   }
   const localDraftActions = (row: RecoveryHeader) =>
-    unlocked && row.noteId === null ? (
+    canDiscardLocal(row) ? (
       <MenuCustom
         ariaLabel={tNote('accessibility.moreActions')}
         triggerTitle={tNote('accessibility.moreActions')}
@@ -422,13 +446,14 @@ function EncryptedList({
       tabIndex={-1}
       className="focus-visible:outline-accent space-y-6 focus-visible:outline-2 focus-visible:outline-offset-2"
     >
-      {error && (
+      {hasError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           <p>{t('listFailed')}</p>
           <Button
             variant="secondary"
             onClick={() => {
-              setError(false)
+              setLocalError(false)
+              setRemoteError(false)
               setRetry((value) => value + 1)
               requestAnimationFrame(() => listRoot.current?.focus())
             }}
@@ -543,37 +568,6 @@ function EncryptedList({
                           ))}
                         </div>
                       )}
-                      {discardErrorId === row.id && (
-                        <p
-                          role="alert"
-                          className="text-destructive px-4 pb-3 text-sm"
-                        >
-                          {t('discardLocalFailed')}
-                        </p>
-                      )}
-                      {unlocked && confirmDiscardId === row.id && (
-                        <div className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm">
-                          <p>{t('confirmDiscardLocal')}</p>
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={discardPending}
-                              onClick={() => void discardLocalDraft(row)}
-                            >
-                              {t('discardLocal')}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={discardPending}
-                              onClick={() => setConfirmDiscardId(null)}
-                            >
-                              {tNote('recovery.cancel')}
-                            </Button>
-                          </div>
-                        </div>
-                      )}
                       <NoteCardFooter
                         actions={
                           saved
@@ -586,6 +580,52 @@ function EncryptedList({
                           {t('local')}
                         </span>
                       </NoteCardFooter>
+                      {unlocked && discardErrorId === row.id && (
+                        <p
+                          role="alert"
+                          className="text-destructive px-4 pb-3 text-sm"
+                        >
+                          {t('discardLocalFailed')}
+                        </p>
+                      )}
+                      {canDiscardLocal(row) && confirmDiscardId === row.id && (
+                        <div
+                          role="region"
+                          aria-label={t('discardLocal')}
+                          className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm"
+                        >
+                          <p>{t('confirmDiscardLocal')}</p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button
+                              ref={discardConfirmButton}
+                              variant="danger"
+                              size="sm"
+                              disabled={discardPending}
+                              onClick={() => void discardLocalDraft(row)}
+                            >
+                              {t('discardLocal')}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={discardPending}
+                              onClick={() => {
+                                setConfirmDiscardId(null)
+                                setDiscardErrorId(null)
+                                requestAnimationFrame(() =>
+                                  list.current
+                                    ?.querySelector<HTMLElement>(
+                                      `[data-note-id="${id}"]`,
+                                    )
+                                    ?.focus(),
+                                )
+                              }}
+                            >
+                              {tNote('recovery.cancel')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                     </NoteCard>
                   )
                 }
