@@ -42,13 +42,12 @@ after(() => client.end())
 const repo = createNoteEncryptionRepository(db)
 const bytes = (n: number) =>
   encodeBase64url(crypto.getRandomValues(new Uint8Array(n)))
-async function fixture() {
+async function fixture(vaultId = randomUUID()) {
   const [owner] = await db
     .insert(usersTable)
     .values({name: 'Encryption test', email: `${randomUUID()}@test.invalid`})
     .returning()
-  const vaultId = randomUUID(),
-    setupId = randomUUID()
+  const setupId = randomUUID()
   const base = {
     version: 1,
     algorithm: 'AES-256-GCM',
@@ -448,6 +447,18 @@ test('disabled enrollment, concurrent setup, exact lost acknowledgement with rep
   await assert.rejects(raceRepo.setup(emptyOwner.owner.id, emptyOwner.setup), {
     code: '23505',
   })
+
+  // A cross-account vaultId primary-key collision must return invalid_input instead of 503.
+  const collidingOwner = await fixture(f.setup.vaultId)
+  process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED = 'true'
+  try {
+    assert.deepEqual(
+      await repo.setup(collidingOwner.owner.id, collidingOwner.setup),
+      {status: 'invalid_input'},
+    )
+  } finally {
+    delete process.env.NOTE_ENCRYPTION_ENROLLMENT_ENABLED
+  }
 })
 
 test('persistPasskeyCredential verifies owner and publicKey on conflict', async () => {
@@ -527,6 +538,44 @@ test('passkeyCeremony validates trusted AUTH_URL origin and fails closed when ma
         db,
       ),
       {status: 'unavailable'},
+    )
+
+    // Assertion options must preserve stored valid transports and omit unknown values.
+    process.env.AUTH_URL = 'https://notes.example'
+    const transportCredId = `cred-transports-${randomUUID()}`
+    await persistPasskeyCredential(db, {
+      credentialId: transportCredId,
+      ownerId: f.owner.id,
+      vaultId: f.setup.vaultId,
+      rpId: 'notes.example',
+      publicKey: 'pub-key-transports',
+      counter: 0,
+      transports: ['hybrid', 'internal', 'not-a-transport'],
+    })
+    const assertionOpts = await passkeyCeremony(
+      f.owner.id,
+      'https://notes.example',
+      {
+        operation: 'assertion-options',
+        vaultId: f.setup.vaultId,
+        credentialId: transportCredId,
+      },
+      db,
+    )
+    assert.equal(assertionOpts.status, 'success')
+    assert.deepEqual(
+      (
+        assertionOpts as {
+          options?: {allowCredentials?: {id: string; transports?: string[]}[]}
+        }
+      ).options?.allowCredentials,
+      [
+        {
+          id: transportCredId,
+          type: 'public-key',
+          transports: ['hybrid', 'internal'],
+        },
+      ],
     )
   } finally {
     if (prevAuthUrl === undefined) delete process.env.AUTH_URL

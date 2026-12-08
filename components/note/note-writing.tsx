@@ -133,6 +133,7 @@ export default function NoteWriting({
   viewAction,
   navigationRef,
   onNavigationHandoffChange,
+  exposeCountStorage = true,
 }: {
   id: string
   editors: NoteWritingEditors
@@ -142,6 +143,7 @@ export default function NoteWriting({
   viewAction?: ReactNode
   navigationRef?: RefObject<HTMLElement | null>
   onNavigationHandoffChange?: (handedOff: boolean) => void
+  exposeCountStorage?: boolean
 }) {
   const t = useTranslations('note.editor')
   const theme = usePersistStore((state) => state.mutateNoteData?.theme)
@@ -274,7 +276,7 @@ export default function NoteWriting({
           id={`${id}-content`}
           editor={editors.body}
           className="flex flex-1 flex-col [&>div:has(.ProseMirror)]:flex-1"
-          exposeStorage
+          exposeStorage={exposeCountStorage}
         />
       </div>
     </>

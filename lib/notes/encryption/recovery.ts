@@ -1,25 +1,26 @@
 import {z} from 'zod'
-import {noteIdSchema, trashDraftSchema} from '../validation'
+import {trashDraftSchema} from '../validation'
+import {canonicalIdSchema} from './protocol'
 import {validateEncryptedFlight} from './sync'
 
 export const RECOVERY_DECODED_LIMIT = 8 * 1024 * 1024
 export const RECOVERY_STORED_LIMIT = 12 * 1024 * 1024
 export const recoveryRouteSchema = z
   .strictObject({
-    ownerId: noteIdSchema,
-    vaultId: z.uuid(),
-    stableNoteId: noteIdSchema,
-    recordId: z.uuid(),
+    ownerId: canonicalIdSchema,
+    vaultId: canonicalIdSchema,
+    stableNoteId: canonicalIdSchema,
+    recordId: canonicalIdSchema,
     generation: z.number().int().nonnegative(),
     capturedEpoch: z.number().int().nonnegative(),
     mode: z.literal('encrypted'),
-    noteId: noteIdSchema.nullable(),
-    creationId: z.uuid(),
-    sourceNoteId: noteIdSchema.nullable(),
+    noteId: canonicalIdSchema.nullable(),
+    creationId: canonicalIdSchema,
+    sourceNoteId: canonicalIdSchema.nullable(),
     sourceEpoch: z.number().int().nonnegative().nullable(),
-    flightDestination: noteIdSchema.nullable(),
-    mutationId: z.uuid().nullable(),
-    expectedRevision: z.uuid().nullable(),
+    flightDestination: canonicalIdSchema.nullable(),
+    mutationId: canonicalIdSchema.nullable(),
+    expectedRevision: canonicalIdSchema.nullable(),
   })
   .refine((r) => r.stableNoteId === (r.noteId ?? r.creationId))
   .refine((r) => (r.sourceNoteId === null) === (r.sourceEpoch === null))
@@ -40,12 +41,12 @@ export const recoveryPayloadSchema = z
     // Rich-text markup can exceed the sync title limit before the user edits it.
     draft: trashDraftSchema.extend({title: trashDraftSchema.shape.content}),
     conflict: trashDraftSchema.nullable(),
-    conflictRevision: z.uuid().nullable().optional(),
+    conflictRevision: canonicalIdSchema.nullable().optional(),
     flight: z
       .strictObject({
-        destination: noteIdSchema,
-        mutationId: z.uuid(),
-        expectedRevision: z.uuid().nullable(),
+        destination: canonicalIdSchema,
+        mutationId: canonicalIdSchema,
+        expectedRevision: canonicalIdSchema.nullable(),
         // Exact serialized encrypted request, including its immutable envelope.
         request: z.string().max(1_500_000),
       })

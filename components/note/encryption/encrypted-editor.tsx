@@ -19,7 +19,7 @@ import NoteWriting from '../note-writing'
 import {NoteThemePicker} from '../note-theme-picker'
 import {NOTE_TITLE_MAX_LENGTH, type NoteTheme} from '~/db/schema/notes'
 import Button, {buttonClass} from '~/components/ui/button'
-import {Link} from '~/i18n/navigation'
+import {Link, usePathname, useRouter} from '~/i18n/navigation'
 import {sanitizeNoteHtml} from '~/lib/notes/html'
 import {meaningfulContent} from '~/lib/notes/sync'
 import {
@@ -135,6 +135,8 @@ export default function EncryptedEditor({
 }) {
   const t = useTranslations('note.encryptedEditor')
   const tNote = useTranslations('note')
+  const pathname = usePathname()
+  const router = useRouter()
   const [content, setContent] = useState({
     title: null as string | null,
     content: null as string | null,
@@ -195,7 +197,7 @@ export default function EncryptedEditor({
       recovering = false,
       durable = -1,
       preserved = -1,
-      announced = false,
+      announcedGeneration = -1,
       lastAttempt = 0
     let pendingSave: Promise<SaveProgress> | undefined
     let retainedId: string | undefined
@@ -218,9 +220,10 @@ export default function EncryptedEditor({
     // this editor has a real browser copy to show, including after a close
     // that did not upload, but never when nothing was persisted.
     const announceLocal = () => {
-      if (announced || (durable < 0 && preserved < 0)) return
+      const latest = Math.max(durable, preserved)
+      if (latest < 0 || latest <= announcedGeneration) return
       if (!record || emptyNewDraft(record)) return
-      announced = true
+      announcedGeneration = latest
       window.dispatchEvent(new Event('encrypted-notes-changed'))
     }
     const report = (next: PersistenceStatus) => {
@@ -331,8 +334,11 @@ export default function EncryptedEditor({
         ownerId,
         record.route.recordId,
       ).catch(() => undefined)
-      if (header)
-        await clearEncryptedRecovery(ownerId, header.id, header.generation)
+      if (
+        header &&
+        (await clearEncryptedRecovery(ownerId, header.id, header.generation))
+      )
+        window.dispatchEvent(new Event('encrypted-notes-changed'))
     }
     const unregister = registerVaultCheckpoint(ownerId, flush)
     const display = () => {
@@ -696,6 +702,10 @@ export default function EncryptedEditor({
     }
     void (async () => {
       try {
+        // Wait for any unmounting dialog/editor checkpoint to finish sealing
+        // before reading IndexedDB so a route transition cannot self-supersede.
+        await seals.flush().catch(() => {})
+        if (!valid()) return
         const header = recordId
           ? await getEncryptedRecoveryHeader(ownerId, recordId)
           : readOnly
@@ -926,10 +936,15 @@ export default function EncryptedEditor({
       // No record exists, so a save would silently do nothing.
       'recovery_error',
     ].includes(status)
+  const maximizeHref =
+    pathname === '/collection/encrypted'
+      ? `/full/eton/${noteId}?from=encrypted`
+      : `/full/eton/${noteId}`
   return (
     <>
       <NoteWriting
         id={`encrypted-editor-${noteId}`}
+        exposeCountStorage={false}
         editors={
           // A selected browser version that cannot be opened has no record, so
           // the surfaces would be empty and every keystroke discarded. Keep the
@@ -953,15 +968,33 @@ export default function EncryptedEditor({
           ) : undefined
         }
         viewAction={
-          !dialog || !canMaximize ? undefined : (
+          !dialog ||
+          !canMaximize ||
+          readOnly ||
+          Boolean(recordId) ? undefined : (
             <Link
-              href={`/full/eton/${noteId}?from=encrypted`}
+              href={maximizeHref}
               className={cn(
                 buttonClass({variant: 'ghost', iconOnly: true}),
                 'max-sm:hidden',
               )}
               aria-label={tNote('editor.fullPage')}
               replace
+              onClick={(event) => {
+                if (
+                  event.defaultPrevented ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button !== 0
+                )
+                  return
+                event.preventDefault()
+                void (actions.current?.flush() ?? Promise.resolve())
+                  .catch(() => {})
+                  .finally(() => router.replace(maximizeHref))
+              }}
             >
               <IconMaximize />
             </Link>

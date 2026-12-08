@@ -405,3 +405,222 @@ test('encrypted header route validates calendar cursors and paginates 51 tied ro
   expect(new Set(collected).size).toBe(51)
   expect(body2.notes[0].id).toBe([...noteIds].sort()[0])
 })
+
+test('local encrypted draft discard, sign-out guard, full-page theme surface, and Trash preview safety', async ({
+  page,
+  noteApp,
+}) => {
+  test.setTimeout(120_000)
+  expect(noteApp.ownerId).toBeTruthy()
+  const {phrase} = await enroll(page)
+
+  // 1. Create a synced encrypted note and verify full-page maximize from /eton
+  //    preserves /eton return (no ?from=encrypted) and applies dialog-${theme}.
+  await page.getByRole('button', {name: encrypted.create, exact: true}).click()
+  const syncedTitle = `E2EE-SYNCED-${randomUUID()}`
+  await page
+    .getByRole('textbox', {name: editor.title, exact: true})
+    .fill(syncedTitle)
+  await page
+    .getByRole('textbox', {name: editor.body, exact: true})
+    .fill(`Body ${syncedTitle}`)
+  const firstSave = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' &&
+      request.url().includes('/api/note-encryption/'),
+  )
+  await page.getByRole('button', {name: editor.save, exact: true}).click()
+  await firstSave
+  await expect(
+    page.getByRole('button', {name: editor.synced, exact: true}),
+  ).toBeVisible()
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+
+  await page
+    .getByRole('link', {name: noteTexts.collections.all, exact: true})
+    .click()
+  await expect(page).toHaveURL(/\/en\/eton$/)
+  await page.getByRole('link').filter({hasText: syncedTitle}).click()
+  await expect(
+    page.getByRole('textbox', {name: editor.body, exact: true}),
+  ).toContainText(syncedTitle)
+  await page
+    .getByRole('link', {name: noteTexts.editor.fullPage, exact: true})
+    .click()
+  await expect(page).toHaveURL(/\/en\/full\/eton\/[^/?]+$/)
+  expect(page.url()).not.toContain('from=encrypted')
+
+  // Apply a theme in the full-page encrypted editor and verify the surface class updates.
+  await page
+    .getByRole('button', {
+      name: noteTexts.accessibility.chooseTheme,
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole('button', {
+      name: noteTexts.accessibility.selectTheme.replace('{theme}', 'rose'),
+      exact: true,
+    })
+    .click()
+  await expect(page.locator('section.dialog-rose')).toBeVisible()
+  await expect(
+    page.getByRole('button', {name: editor.synced, exact: true}),
+  ).toBeVisible()
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+  await expect(page).toHaveURL(/\/en\/eton$/)
+
+  // 2. Move the note to Trash and verify Trash preview hides full-page Maximize (no 404).
+  await page
+    .getByRole('link', {name: noteTexts.collections.encrypted, exact: true})
+    .click()
+  await expect(page).toHaveURL(/\/en\/collection\/encrypted$/)
+  await page
+    .getByRole('button', {
+      name: noteTexts.accessibility.moreActions,
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole('button', {name: noteTexts.trash.move, exact: true})
+    .click()
+  await expect(
+    page.getByRole('button', {name: syncedTitle, exact: true}),
+  ).toBeHidden()
+  await page
+    .getByRole('link', {name: noteTexts.collections.deleted, exact: true})
+    .click()
+  await expect(page).toHaveURL(/\/en\/collection\/trash$/)
+  await page
+    .getByRole('button', {
+      name: noteTexts.trash.previewNamed.replace(
+        '{title}',
+        encrypted.lockedNote,
+      ),
+      exact: true,
+    })
+    .click()
+  await expect(
+    page.getByRole('textbox', {name: editor.body, exact: true}),
+  ).toContainText(syncedTitle)
+  await expect(
+    page.getByRole('link', {name: noteTexts.editor.fullPage, exact: true}),
+  ).toHaveCount(0)
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+
+  // 3. Create an unsaved local-only encrypted draft while offline, verify
+  //    sign-out warns even after a full reload (locked vault) and routes
+  //    Review to /collection/encrypted, then discard behind confirmation.
+  await page
+    .getByRole('link', {name: noteTexts.collections.encrypted, exact: true})
+    .click()
+  await expect(page).toHaveURL(/\/en\/collection\/encrypted$/)
+  await page.route('**/api/note-encryption/*', (route) =>
+    route.fulfill({status: 503, json: {status: 'retryable_error'}}),
+  )
+  await page.getByRole('button', {name: encrypted.create, exact: true}).click()
+  const draftTitle = `E2EE-LOCAL-${randomUUID()}`
+  await page
+    .getByRole('textbox', {name: editor.title, exact: true})
+    .fill(draftTitle)
+  await page
+    .getByRole('textbox', {name: editor.body, exact: true})
+    .fill(`Local only ${draftTitle}`)
+  await expect(
+    page.getByRole('button', {name: editor.save, exact: true}),
+  ).toBeVisible()
+  // First close attempts sync and reports close_pending; second close dismisses cleanly.
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+  await expect(
+    page.getByRole('button', {name: editor.close_pending, exact: true}),
+  ).toBeVisible()
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+  await page.unroute('**/api/note-encryption/*')
+
+  const draftCard = page.getByRole('button', {name: /^Browser version · /})
+  await expect(draftCard).toBeVisible()
+
+  await page.goto('/en/settings/account')
+  await page.getByRole('button', {name: 'Open user menu', exact: true}).click()
+  await page.getByRole('button', {name: 'Sign Out', exact: true}).click()
+  const exitDialog = page.getByRole('dialog', {
+    name: 'You have local drafts',
+    exact: true,
+  })
+  await expect(exitDialog).toBeVisible()
+  await exitDialog.getByRole('link', {name: 'Review', exact: true}).click()
+  await expect(page).toHaveURL(/\/en\/collection\/encrypted$/)
+
+  // Unlock after reload and confirm Cancel keeps the draft while Confirm removes it.
+  await page.getByLabel(vault.passphrase, {exact: true}).fill(phrase)
+  await page.getByRole('button', {name: vault.unlock, exact: true}).click()
+  await expect(draftCard).toBeVisible()
+
+  await page
+    .getByRole('button', {
+      name: noteTexts.accessibility.moreActions,
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole('button', {name: encrypted.discardLocal, exact: true})
+    .click()
+  const confirmRegion = page.getByRole('region', {
+    name: encrypted.discardLocal,
+    exact: true,
+  })
+  await expect(confirmRegion).toBeVisible()
+  await confirmRegion
+    .getByRole('button', {name: noteTexts.recovery.cancel, exact: true})
+    .click()
+  await expect(draftCard).toBeVisible()
+
+  await page
+    .getByRole('button', {
+      name: noteTexts.accessibility.moreActions,
+      exact: true,
+    })
+    .click()
+  await page
+    .getByRole('button', {name: encrypted.discardLocal, exact: true})
+    .click()
+  await confirmRegion
+    .getByRole('button', {name: encrypted.discardLocal, exact: true})
+    .click()
+  await expect(draftCard).toBeHidden()
+
+  // 4. Create a clean synced encrypted note (leaving a status='synced' header in IDB)
+  //    and verify Sign Out proceeds without a false-positive unsaved-draft warning.
+  await page.getByRole('button', {name: encrypted.create, exact: true}).click()
+  const cleanTitle = `E2EE-CLEAN-${randomUUID()}`
+  await page
+    .getByRole('textbox', {name: editor.title, exact: true})
+    .fill(cleanTitle)
+  await page
+    .getByRole('textbox', {name: editor.body, exact: true})
+    .fill(`Clean body ${cleanTitle}`)
+  const cleanSave = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' &&
+      request.url().includes('/api/note-encryption/'),
+  )
+  await page.getByRole('button', {name: editor.save, exact: true}).click()
+  await cleanSave
+  await expect(
+    page.getByRole('button', {name: editor.synced, exact: true}),
+  ).toBeVisible()
+  await page.getByRole('button', {name: editor.close, exact: true}).click()
+
+  await page.goto('/en/settings/account')
+  await page.getByRole('button', {name: 'Open user menu', exact: true}).click()
+  await page.getByRole('button', {name: 'Sign Out', exact: true}).click()
+  await expect(exitDialog).toHaveCount(0)
+  await expect(page).toHaveURL(/\/en$/)
+  expect(
+    (
+      await page.request
+        .get('/api/auth/session')
+        .then((response) => response.json())
+    )?.user ?? null,
+  ).toBeNull()
+})

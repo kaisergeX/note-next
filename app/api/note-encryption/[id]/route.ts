@@ -1,4 +1,6 @@
+import {revalidateTag} from 'next/cache'
 import type {NextRequest} from 'next/server'
+import {getNoteMutationCacheKeys} from '~/db/helper'
 import {canonicalIdSchema} from '~/lib/notes/encryption/protocol'
 import {
   encryptionAuth,
@@ -26,7 +28,16 @@ export async function GET(request: NextRequest, context: Context) {
 }
 export async function PUT(request: NextRequest, context: Context) {
   const {id} = await context.params
-  return encryptedMutation(request, (owner, input) =>
-    encryptionRepository.write(owner, id, input),
-  )
+  return encryptedMutation(request, async (owner, input) => {
+    const result = await encryptionRepository.write(owner, id, input)
+    if (result.status === 'success' && result.note) {
+      try {
+        for (const tag of getNoteMutationCacheKeys(owner, result.note.id))
+          revalidateTag(tag, 'max')
+      } catch {
+        /* A cache failure cannot undo a committed save. */
+      }
+    }
+    return result
+  })
 }

@@ -51,12 +51,28 @@ export async function assertPasskey(
     credentialId,
   })
   if (data.options.rpId !== rpId) throw new Error('Relying party mismatch')
+  const rawAllowCredentials = data.options.allowCredentials as
+    | {
+        id: string
+        type?: 'public-key'
+        transports?: AuthenticatorTransport[]
+      }[]
+    | undefined
+  const matched = rawAllowCredentials?.find((item) => item.id === credentialId)
   const publicKey = {
     ...data.options,
     challenge: decodeBase64url(data.options.challenge as string),
     rpId,
     userVerification: 'required',
-    allowCredentials: [{id: decodeBase64url(credentialId), type: 'public-key'}],
+    allowCredentials: [
+      {
+        id: decodeBase64url(credentialId),
+        type: 'public-key',
+        ...(matched?.transports?.length
+          ? {transports: matched.transports}
+          : {}),
+      },
+    ],
     extensions: {prf: {eval: {first: decodeBase64url(input)}}},
   } as PublicKeyCredentialRequestOptions
   const credential = (await navigator.credentials.get({

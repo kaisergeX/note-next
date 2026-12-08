@@ -1,13 +1,17 @@
 import {z} from 'zod'
-import {encryptedNotePayloadSchema, type EncryptedNotePayload} from './protocol'
-import {noteIdSchema, trashDraftSchema} from '../validation'
+import {
+  canonicalIdSchema,
+  encryptedNotePayloadSchema,
+  type EncryptedNotePayload,
+} from './protocol'
+import {trashDraftSchema} from '../validation'
 
 export const encryptedWriteSchema = z
   .strictObject({
     mode: z.literal('encrypted'),
     operation: z.enum(['create', 'save']),
-    mutationId: z.uuid(),
-    expectedRevision: z.uuid().nullable(),
+    mutationId: canonicalIdSchema,
+    expectedRevision: canonicalIdSchema.nullable(),
     payload: encryptedNotePayloadSchema,
     theme: trashDraftSchema.shape.theme,
   })
@@ -17,9 +21,9 @@ export const encryptedWriteSchema = z
   )
 export type EncryptedWrite = z.infer<typeof encryptedWriteSchema>
 export const encryptedRemoteSchema = z.object({
-  id: noteIdSchema,
-  authorId: noteIdSchema,
-  revision: z.uuid(),
+  id: canonicalIdSchema,
+  authorId: canonicalIdSchema,
+  revision: canonicalIdSchema,
   isEncrypted: z.literal(true),
   encryptedPayload: encryptedNotePayloadSchema,
   theme: trashDraftSchema.shape.theme,

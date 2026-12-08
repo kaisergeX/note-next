@@ -150,6 +150,7 @@ function EncryptedList({
   const [before, setBefore] = useState<string | null>(null)
   const [localError, setLocalError] = useState(false)
   const [remoteError, setRemoteError] = useState(false)
+  const [localRetry, setLocalRetry] = useState(0)
   const [retry, setRetry] = useState(0)
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null)
   const [trashPending, setTrashPending] = useState(false)
@@ -180,7 +181,7 @@ function EncryptedList({
     return () => {
       active = false
     }
-  }, [ownerId, offset, retry])
+  }, [ownerId, offset, retry, localRetry])
   useEffect(() => {
     if (pendingFocus.current !== 'local') return
     pendingFocus.current = null
@@ -357,10 +358,7 @@ function EncryptedList({
     }
   }
   const canDiscardLocal = (row: RecoveryHeader) =>
-    unlocked &&
-    row.noteId === null &&
-    row.mutationId === null &&
-    row.status === 'local'
+    unlocked && row.noteId === null && row.status !== 'synced'
   const discardLocalDraft = async (row: RecoveryHeader) => {
     if (!canDiscardLocal(row)) return
     setDiscardPending(true)
@@ -371,11 +369,12 @@ function EncryptedList({
         row.id,
         row.generation,
       )
-      window.dispatchEvent(new Event('encrypted-notes-changed'))
       if (!deleted) {
         setDiscardErrorId(row.id)
+        setLocalRetry((value) => value + 1)
         return
       }
+      window.dispatchEvent(new Event('encrypted-notes-changed'))
       setConfirmDiscardId(null)
       pendingFocus.current = 'local'
     } catch {
@@ -448,7 +447,7 @@ function EncryptedList({
     >
       {hasError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-          <p>{t('listFailed')}</p>
+          <p>{t(remoteError ? 'listFailed' : 'localListFailed')}</p>
           <Button
             variant="secondary"
             onClick={() => {
@@ -594,7 +593,13 @@ function EncryptedList({
                           aria-label={t('discardLocal')}
                           className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm"
                         >
-                          <p>{t('confirmDiscardLocal')}</p>
+                          <p>
+                            {t(
+                              row.status === 'local' && row.mutationId === null
+                                ? 'confirmDiscardLocal'
+                                : 'confirmDiscardLocalFlight',
+                            )}
+                          </p>
                           <div className="mt-2 flex flex-wrap gap-2">
                             <Button
                               ref={discardConfirmButton}
@@ -974,7 +979,7 @@ export default function EncryptedWorkspace({
         'backdrop:bg-paper/50 backdrop:backdrop-blur',
         'min-h-80 flex-col rounded-lg open:flex max-sm:h-dvh max-sm:rounded-none sm:max-h-[calc(100dvh-2rem)]',
         'w-dvw sm:w-3/4 sm:max-w-(--breakpoint-md) md:w-2/3 2xl:max-w-(--breakpoint-xl)',
-        editorTheme
+        editorTheme && editorTheme !== 'encrypted'
           ? `dialog-${editorTheme} shadow-xl max-sm:shadow-none shadow-theme-${editorTheme}`
           : 'bg-paper-raised shadow-sheet',
       )}
@@ -1304,7 +1309,14 @@ export default function EncryptedWorkspace({
           )}
           {vault && selected && unlocked && !fullPage && editorDialog}
           {vault && selected && unlocked && fullPage && (
-            <section className="text-ink mx-auto flex w-full max-w-3xl flex-col gap-5">
+            <section
+              className={cn(
+                'mx-auto flex w-full max-w-3xl flex-col gap-5',
+                editorTheme && editorTheme !== 'encrypted'
+                  ? `dialog-${editorTheme} shadow-theme-${editorTheme} rounded-xl p-2`
+                  : 'text-ink',
+              )}
+            >
               <EncryptedEditor
                 key={selected.recordId ?? selected.noteId}
                 ownerId={ownerId}

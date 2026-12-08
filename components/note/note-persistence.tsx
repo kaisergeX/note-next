@@ -24,7 +24,12 @@ import {
   setNoteSyncAccount,
 } from '~/lib/notes/session-sync'
 
-type ExitRequest = {ownerId: string; resolve: (allowed: boolean) => void}
+type ExitRequest = {
+  ownerId: string
+  hasOrdinaryDrafts?: boolean
+  hasEncryptedWork?: boolean
+  resolve: (allowed: boolean) => void
+}
 export default function NotePersistence() {
   const {data: session, status} = useSession()
   const ownerId = session?.user?.id
@@ -219,7 +224,11 @@ export default function NotePersistence() {
         ) : (
           <>
             <Link
-              href="/collection/browser-work"
+              href={
+                !exit?.hasOrdinaryDrafts && exit?.hasEncryptedWork
+                  ? '/collection/encrypted'
+                  : '/collection/browser-work'
+              }
               className={buttonClass({variant: 'primary'})}
               aria-disabled={busy || undefined}
               onClick={(event) => {

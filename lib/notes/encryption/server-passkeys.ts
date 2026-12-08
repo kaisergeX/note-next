@@ -23,6 +23,22 @@ import {
   decodeBase64url,
 } from './protocol'
 const MAX_OUTSTANDING = 8
+const VALID_TRANSPORTS = new Set<string>([
+  'ble',
+  'cable',
+  'hybrid',
+  'internal',
+  'nfc',
+  'smart-card',
+  'usb',
+])
+function sanitizeTransports(
+  transports: readonly string[] | null | undefined,
+): string[] | undefined {
+  if (!transports?.length) return undefined
+  const filtered = transports.filter((value) => VALID_TRANSPORTS.has(value))
+  return filtered.length ? filtered : undefined
+}
 const registration = z.strictObject({
   id: z.string().max(2048),
   rawId: z.string().max(2048),
@@ -211,6 +227,7 @@ export async function passkeyCeremony(
         if (outstanding.total + provisional.total >= MAX_OUTSTANDING)
           return {status: 'unavailable'}
       }
+      let storedTransports: string[] | undefined
       if (v.operation === 'assertion-options') {
         const [credential] = await tx
           .select()
@@ -224,6 +241,7 @@ export async function passkeyCeremony(
             ),
           )
         if (!credential) return {status: 'unavailable'}
+        storedTransports = sanitizeTransports(credential.transports)
       }
       const options =
         v.operation === 'register-options'
@@ -242,7 +260,12 @@ export async function passkeyCeremony(
             })
           : await generateAuthenticationOptions({
               rpID,
-              allowCredentials: [{id: v.credentialId}],
+              allowCredentials: [
+                {
+                  id: v.credentialId,
+                  ...(storedTransports ? {transports: storedTransports} : {}),
+                },
+              ],
               userVerification: 'required',
             })
       const ceremonyId = randomUUID()

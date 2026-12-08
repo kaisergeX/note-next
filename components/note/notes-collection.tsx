@@ -43,7 +43,10 @@ import {
   useLockState,
   useVaultUnlocked,
 } from '~/lib/notes/encryption/runtime'
-import {getCachedVault} from '~/lib/notes/encryption/storage'
+import {
+  getCachedVault,
+  listUnsavedEncryptedNoteIds,
+} from '~/lib/notes/encryption/storage'
 import type {SealedEnvelope} from '~/lib/notes/encryption/protocol'
 import {sanitizeNoteHtml} from '~/lib/notes/html'
 import {noteText} from '~/lib/notes/text'
@@ -139,8 +142,28 @@ export default function NotesCollection({
   useEffect(() => {
     const refresh = () => setTitleRefresh((value) => value + 1)
     window.addEventListener('encrypted-notes-changed', refresh)
-    return () => window.removeEventListener('encrypted-notes-changed', refresh)
+    window.addEventListener('note-recovery-changed', refresh)
+    return () => {
+      window.removeEventListener('encrypted-notes-changed', refresh)
+      window.removeEventListener('note-recovery-changed', refresh)
+    }
   }, [])
+  const [unsavedEncryptedIds, setUnsavedEncryptedIds] = useState<Set<string>>(
+    () => new Set(),
+  )
+  useEffect(() => {
+    if (browserWorkOnly) return
+    let active = true
+    void listUnsavedEncryptedNoteIds(ownerId).then(
+      (noteIds) => {
+        if (active) setUnsavedEncryptedIds(new Set(noteIds))
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [browserWorkOnly, ownerId, titleRefresh])
   useEffect(() => {
     if (browserWorkOnly || !vaultUnlocked || !activeVaultId) return
     const targetIds = new Set(encryptedIdsKey ? encryptedIdsKey.split('|') : [])
@@ -153,7 +176,8 @@ export default function NotesCollection({
       const titles: Record<string, string> = {}
       let before: string | null = null
       let complete = false
-      for (;;) {
+      const MAX_TITLE_SCAN_PAGES = 10
+      for (let pages = 0; pages < MAX_TITLE_SCAN_PAGES; pages++) {
         const response = await fetch(
           '/api/note-encryption' +
             (before ? '?before=' + encodeURIComponent(before) : ''),
@@ -615,7 +639,7 @@ export default function NotesCollection({
             }}
             href={href}
             localOnly={!savedIdentity || unavailable}
-            pendingWork={copies.length > 0}
+            pendingWork={copies.length > 0 || unsavedEncryptedIds.has(id)}
             notice={unavailable ? t('draftOriginalUnavailable') : undefined}
             actions={
               !savedIdentity && groups.length === 1

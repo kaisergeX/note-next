@@ -108,9 +108,11 @@ export default function NoteQueryProvider({
       }, transitionKey)
     }
     window.addEventListener('note-list-stale', refresh)
+    window.addEventListener('encrypted-notes-changed', refresh)
     window.addEventListener('note-saved', saved)
     return () => {
       window.removeEventListener('note-list-stale', refresh)
+      window.removeEventListener('encrypted-notes-changed', refresh)
       window.removeEventListener('note-saved', saved)
       cancelNoteListTransition(transitionKey)
     }

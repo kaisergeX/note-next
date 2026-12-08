@@ -251,22 +251,40 @@ export function createNoteEncryptionRepository(db: PostgresJsDatabase) {
       } catch (error) {
         // A concurrent setup can win the owner_id unique index after both
         // transactions observed no vault. Report the installed vault instead.
+        // A cross-account vaultId primary-key collision has no vault for this
+        // owner and must fail cleanly as invalid_input rather than 503.
         let current: unknown = error
         let unique = false
+        let constraint: string | undefined
         for (
           let depth = 0;
           depth < 4 && current && typeof current === 'object';
           depth++
         ) {
-          if ((current as {code?: unknown}).code === '23505') {
+          const record = current as {
+            code?: unknown
+            constraint_name?: unknown
+            constraint?: unknown
+          }
+          if (record.code === '23505') {
             unique = true
+            if (typeof record.constraint_name === 'string') {
+              constraint = record.constraint_name
+            } else if (typeof record.constraint === 'string') {
+              constraint = record.constraint
+            }
             break
           }
           current = (current as {cause?: unknown}).cause
         }
         if (!unique) throw error
         const vault = await getVault(ownerId)
-        if (!vault) throw error
+        if (!vault) {
+          if (constraint === 'note_vaults_pkey') {
+            return {status: 'invalid_input'}
+          }
+          throw error
+        }
         return {
           status: isSameSetup(vault, v) ? 'success' : 'conflict',
           vault,

@@ -470,6 +470,7 @@
       "untitled": "Untitled note",
       "create": "Create encrypted note",
       "listFailed": "Could not load the complete list. Saved browser versions are available below when present.",
+      "localListFailed": "Could not load browser-saved versions. Your synced notes below are unaffected.",
       "retry": "Retry",
       "synced": "Saved to your account",
       "none": "New notes created here are encrypted end-to-end and saved to your account.",
@@ -492,6 +493,7 @@
       "trashWithLocal": "Move this note to Trash? Browser versions stay on this device.",
       "discardLocal": "Discard browser copy",
       "confirmDiscardLocal": "Permanently delete this browser-only draft? It has never been saved to your account.",
+      "confirmDiscardLocalFlight": "Remove this browser copy? If an earlier upload reached your account, that saved copy stays; otherwise this local draft will be permanently lost.",
       "discardLocalFailed": "Could not discard this browser copy. Try again."
     },
     "encryptedEditor": {

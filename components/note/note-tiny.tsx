@@ -70,6 +70,8 @@ export default function NoteTiny({
         return
       }
       window.dispatchEvent(new CustomEvent('note-saved', {detail: result.note}))
+      if (data.isEncrypted || encrypted)
+        window.dispatchEvent(new Event('encrypted-notes-changed'))
     })
   }
 

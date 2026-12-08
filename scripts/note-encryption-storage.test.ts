@@ -426,3 +426,28 @@ test('exceedsEncryptedNoteLimit rejects oversized UTF-8/JSON bodies as well as >
     true,
   )
 })
+
+test('recovery and encrypted sync accept non-RFC generate_ulid 36-char hex IDs', async () => {
+  const ulidNoteId = '0195a1b2-c3d4-05e6-07f8-901234567890'
+  const root = await importRoot(generateRoot())
+  const input = fixture()
+  input.route.stableNoteId = ulidNoteId
+  input.route.noteId = ulidNoteId
+  input.route.creationId = ulidNoteId
+  input.route.sourceNoteId = ulidNoteId
+  input.route.sourceEpoch = 0
+  const {record, serialized} = prepareRecoveryPayload(input, input.route)
+  const envelope = await sealRecoveryBytes(root, record.route, serialized)
+  assert.deepEqual(await openRecovery(root, record.route, envelope), record)
+  const payload = await sealNote(
+    root,
+    ownerId,
+    {vaultId, noteId: ulidNoteId, contentId: randomUUID()},
+    input.draft,
+  )
+  const request = prepareEncryptedWrite(payload, null, null)
+  assert.equal(
+    (JSON.parse(request) as {payload: {noteId: string}}).payload.noteId,
+    ulidNoteId,
+  )
+})

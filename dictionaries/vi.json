@@ -470,6 +470,7 @@
       "untitled": "Ghi chú chưa có tiêu đề",
       "create": "Tạo ghi chú mã hóa",
       "listFailed": "Không tải được toàn bộ danh sách. Các bản đã lưu trên trình duyệt sẽ xuất hiện bên dưới, nếu có.",
+      "localListFailed": "Không tải được các bản đã lưu trên trình duyệt. Các ghi chú đã đồng bộ bên dưới không bị ảnh hưởng.",
       "retry": "Thử lại",
       "synced": "Đã lưu vào tài khoản",
       "none": "Ghi chú mới tạo tại đây sẽ được mã hóa và lưu vào tài khoản.",
@@ -492,6 +493,7 @@
       "trashWithLocal": "Chuyển ghi chú này vào Thùng rác? Các bản đã lưu trên trình duyệt vẫn được giữ lại trên thiết bị này.",
       "discardLocal": "Xóa bản trên trình duyệt",
       "confirmDiscardLocal": "Xóa vĩnh viễn bản nháp chỉ lưu trên trình duyệt này? Bản này chưa từng được lưu vào tài khoản.",
+      "confirmDiscardLocalFlight": "Xóa bản lưu trên trình duyệt này? Nếu lần tải lên trước đã lưu vào tài khoản, bản đó vẫn còn; nếu chưa, bản nháp cục bộ này sẽ mất vĩnh viễn.",
       "discardLocalFailed": "Không thể xóa bản trên trình duyệt này. Hãy thử lại."
     },
     "encryptedEditor": {

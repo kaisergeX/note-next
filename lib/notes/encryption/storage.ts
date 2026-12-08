@@ -217,6 +217,27 @@ export async function listEncryptedRecovery(
     .limit(Math.min(50, Math.max(1, limit)))
     .toArray()
 }
+export async function hasUnsavedEncryptedRecovery(
+  ownerId: string,
+): Promise<boolean> {
+  const count = await db.headers
+    .where('ownerId')
+    .equals(ownerId)
+    .filter((header) => header.status !== 'synced')
+    .limit(1)
+    .count()
+  return count > 0
+}
+export async function listUnsavedEncryptedNoteIds(
+  ownerId: string,
+): Promise<string[]> {
+  const rows = await db.headers
+    .where('ownerId')
+    .equals(ownerId)
+    .filter((header) => header.status !== 'synced')
+    .toArray()
+  return [...new Set(rows.map((header) => header.stableNoteId))]
+}
 export async function listEncryptedNoteRecovery(
   ownerId: string,
   noteId: string,

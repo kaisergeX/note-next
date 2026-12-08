@@ -1276,13 +1276,19 @@ export async function requestAccountExit(): Promise<boolean> {
   const durable = !controller?.dirty || (await controller.persist())
   try {
     const drafts = await listDrafts(account)
-    const {listEncryptedRecovery} = await import('./encryption/storage')
-    const encrypted = await listEncryptedRecovery(account, 0, 1)
-    if (!drafts.length && !encrypted.length && durable) return true
+    const {hasUnsavedEncryptedRecovery} = await import('./encryption/storage')
+    const hasEncryptedWork = await hasUnsavedEncryptedRecovery(account)
+    const hasOrdinaryDrafts = drafts.length > 0
+    if (!hasOrdinaryDrafts && !hasEncryptedWork && durable) return true
     return await new Promise<boolean>((resolve) =>
       window.dispatchEvent(
         new CustomEvent('note-account-exit', {
-          detail: {ownerId: account, resolve},
+          detail: {
+            ownerId: account,
+            hasOrdinaryDrafts,
+            hasEncryptedWork,
+            resolve,
+          },
         }),
       ),
     )
@@ -1290,7 +1296,12 @@ export async function requestAccountExit(): Promise<boolean> {
     return await new Promise<boolean>((resolve) =>
       window.dispatchEvent(
         new CustomEvent('note-account-exit', {
-          detail: {ownerId: account, resolve},
+          detail: {
+            ownerId: account,
+            hasOrdinaryDrafts: true,
+            hasEncryptedWork: true,
+            resolve,
+          },
         }),
       ),
     )
