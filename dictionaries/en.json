@@ -489,7 +489,10 @@
       "back": "Close note",
       "collectionUnlocked": "Encrypted notes are unlocked",
       "openLocked": "Unlock encrypted notes and open this note",
-      "trashWithLocal": "Move this note to Trash? Browser versions stay on this device."
+      "trashWithLocal": "Move this note to Trash? Browser versions stay on this device.",
+      "discardLocal": "Discard browser copy",
+      "confirmDiscardLocal": "Permanently delete this browser-only draft? It has never been saved to your account.",
+      "discardLocalFailed": "Could not discard this browser copy. Try again."
     },
     "encryptedEditor": {
       "recoveryDamagedTitle": "Unreadable encrypted title",

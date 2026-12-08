@@ -49,6 +49,7 @@ import {
 } from '~/lib/notes/encryption/protocol'
 import {
   cacheConfirmedVault,
+  clearEncryptedRecovery,
   getCachedVault,
   listEncryptedRecovery,
   parseConfirmedVault,
@@ -152,6 +153,9 @@ function EncryptedList({
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null)
   const [trashPending, setTrashPending] = useState(false)
   const [trashErrorId, setTrashErrorId] = useState<string | null>(null)
+  const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null)
+  const [discardPending, setDiscardPending] = useState(false)
+  const [discardErrorId, setDiscardErrorId] = useState<string | null>(null)
   useEffect(() => {
     let active = true
     void listEncryptedRecovery(ownerId, offset, 50)
@@ -342,6 +346,48 @@ function EncryptedList({
       setTrashPending(false)
     }
   }
+  const discardLocalDraft = async (row: RecoveryHeader) => {
+    setDiscardPending(true)
+    setDiscardErrorId(null)
+    try {
+      await clearEncryptedRecovery(ownerId, row.id, row.generation)
+      window.dispatchEvent(new Event('encrypted-notes-changed'))
+      setConfirmDiscardId(null)
+      pendingFocus.current = 'local'
+    } catch {
+      setDiscardErrorId(row.id)
+    } finally {
+      setDiscardPending(false)
+    }
+  }
+  const localDraftActions = (row: RecoveryHeader) =>
+    unlocked && row.noteId === null ? (
+      <MenuCustom
+        ariaLabel={tNote('accessibility.moreActions')}
+        triggerTitle={tNote('accessibility.moreActions')}
+        className={buttonClass({variant: 'ghost', size: 'sm', iconOnly: true})}
+        anchor="top-end"
+        itemsClassName="bg-paper-raised border-hairline rounded-lg border shadow-sheet"
+        items={[
+          {
+            type: 'action',
+            label: (
+              <>
+                <IconTrash size="1rem" /> {t('discardLocal')}
+              </>
+            ),
+            destructive: true,
+            disabled: discardPending,
+            onSelect: () => {
+              setDiscardErrorId(null)
+              setConfirmDiscardId(row.id)
+            },
+          },
+        ]}
+      >
+        <IconDotsVertical size="1rem" />
+      </MenuCustom>
+    ) : null
   const cardActions = (noteId: string, hasSaved = true) =>
     hasSaved ? (
       <MenuCustom
@@ -497,8 +543,43 @@ function EncryptedList({
                           ))}
                         </div>
                       )}
+                      {discardErrorId === row.id && (
+                        <p
+                          role="alert"
+                          className="text-destructive px-4 pb-3 text-sm"
+                        >
+                          {t('discardLocalFailed')}
+                        </p>
+                      )}
+                      {unlocked && confirmDiscardId === row.id && (
+                        <div className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm">
+                          <p>{t('confirmDiscardLocal')}</p>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              disabled={discardPending}
+                              onClick={() => void discardLocalDraft(row)}
+                            >
+                              {t('discardLocal')}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={discardPending}
+                              onClick={() => setConfirmDiscardId(null)}
+                            >
+                              {tNote('recovery.cancel')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
                       <NoteCardFooter
-                        actions={cardActions(row.stableNoteId, Boolean(saved))}
+                        actions={
+                          saved
+                            ? cardActions(row.stableNoteId, true)
+                            : localDraftActions(row)
+                        }
                       >
                         <span className="flex items-center gap-1.5">
                           <IconDeviceLaptop size={14} aria-hidden />

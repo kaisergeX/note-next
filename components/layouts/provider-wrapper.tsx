@@ -11,6 +11,9 @@ export default function ProviderWrapper({children}: {children: ReactNode}) {
     <SerwistProvider
       swUrl="/sw.js"
       disable={process.env.NODE_ENV === 'development'}
+      // Keep false app-wide: Serwist's default online reload tears down an
+      // unlocked encrypted vault session before pending autosave/checkpoints
+      // can flush; reconnect handlers resume sync in place.
       reloadOnOnline={false}
     >
       <SessionProvider>

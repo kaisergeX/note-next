@@ -489,7 +489,10 @@
       "back": "Đóng ghi chú",
       "collectionUnlocked": "Ghi chú mã hóa đã mở khóa",
       "openLocked": "Mở khóa ghi chú mã hóa và mở ghi chú này",
-      "trashWithLocal": "Chuyển ghi chú này vào Thùng rác? Các bản đã lưu trên trình duyệt vẫn được giữ lại trên thiết bị này."
+      "trashWithLocal": "Chuyển ghi chú này vào Thùng rác? Các bản đã lưu trên trình duyệt vẫn được giữ lại trên thiết bị này.",
+      "discardLocal": "Xóa bản trên trình duyệt",
+      "confirmDiscardLocal": "Xóa vĩnh viễn bản nháp chỉ lưu trên trình duyệt này? Bản này chưa từng được lưu vào tài khoản.",
+      "discardLocalFailed": "Không thể xóa bản trên trình duyệt này. Hãy thử lại."
     },
     "encryptedEditor": {
       "recoveryDamagedTitle": "Không đọc được tiêu đề mã hóa",

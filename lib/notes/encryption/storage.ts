@@ -24,6 +24,8 @@ import {
 export type RecoveryHeader = RecoveryRoute & {
   id: string
   updatedAt: number
+  // 'quarantined' is a reserved read-side guard (never written today) so any
+  // future quarantined recovery record refuses silent reopen or ordinary export.
   status:
     'local' | 'synced' | 'flight' | 'conflict' | 'retained' | 'quarantined'
   versionId: string

@@ -77,10 +77,6 @@ test('precache excludes unresolved route templates and protected note pages', as
     '/en/collection/drafts',
     '/vi/collection/trash',
     '/api/cron/note-cleanup',
-    // Dev-only preview routes 404 in production and would reject worker install.
-    '/en/preview/encrypted-notes',
-    '/vi/preview/encrypted-notes',
-    '/preview/encrypted-notes',
   ])
     assert.equal(isPrecacheablePath(path), false)
   for (const path of ['/_next/static/chunks/editor.js', '/favicon.svg', '/en'])

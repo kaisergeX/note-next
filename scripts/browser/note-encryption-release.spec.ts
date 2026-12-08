@@ -224,9 +224,6 @@ test('loaded editor replacements measure input and checkpoint commits after fixt
       cpu: cpus()[0]?.model,
       logicalCpus: cpus().length,
       memoryGiB: totalmem() / 1024 ** 3,
-      releaseSourceManifestSha256: createHash('sha256')
-        .update(await readFile('docs/note-encryption-release-source.json'))
-        .digest('hex'),
       runnerSha256: createHash('sha256')
         .update(
           await readFile('scripts/browser/note-encryption-release.spec.ts'),

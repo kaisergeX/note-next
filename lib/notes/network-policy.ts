@@ -11,19 +11,12 @@ export function isAccountNetworkPath(pathname: string) {
   )
 }
 
-// Preview routes call notFound() outside development, so precaching them would
-// answer 404 and reject the entire worker install.
-export function isPreviewPath(pathname: string) {
-  return /^\/(?:(?:en|vi)\/)?preview(?:[/.]|$)/.test(pathname)
-}
-
 // Build manifests can include unresolved App Router templates; those return 404
 // and would reject the entire worker install. Keep concrete, public assets only.
 export function isPrecacheablePath(pathname: string) {
   return (
     !isNoteNetworkPath(pathname) &&
     !isAccountNetworkPath(pathname) &&
-    !isPreviewPath(pathname) &&
     !/\[|\]|%5b|%5d/i.test(pathname)
   )
 }

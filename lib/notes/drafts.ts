@@ -105,6 +105,7 @@ function assertOrdinaryDraft(record: RecoveryDraft) {
     'envelope' in record ||
     'capturedEpoch' in record ||
     ('mode' in record && record.mode === 'encrypted') ||
+    // Reserved read-side guard: never allow quarantined records in ordinary storage/export.
     ('status' in record && record.status === 'quarantined')
   )
     throw new Error(
