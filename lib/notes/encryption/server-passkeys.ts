@@ -279,7 +279,7 @@ export async function passkeyCeremony(
           v.operation === 'assertion-options' ? v.credentialId : null,
         origin,
         rpId: rpID,
-        expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+        expiresAt: sql`now() + interval '5 minutes'`,
       })
       return {status: 'success', ceremonyId, options}
     }
@@ -348,6 +348,7 @@ export async function passkeyCeremony(
           eq(credentials.ownerId, ownerId),
           eq(credentials.credentialId, v.response.id),
           eq(credentials.vaultId, challenge.vaultId),
+          eq(credentials.rpId, rpID),
         ),
       )
     if (!credential) return {status: 'invalid_input'}
@@ -373,9 +374,16 @@ export async function passkeyCeremony(
       .update(credentials)
       .set({
         counter: verified.authenticationInfo.newCounter,
-        verifiedAt: new Date(),
+        verifiedAt: sql`now()`,
       })
-      .where(eq(credentials.credentialId, credential.credentialId))
+      .where(
+        and(
+          eq(credentials.credentialId, credential.credentialId),
+          eq(credentials.ownerId, ownerId),
+          eq(credentials.vaultId, challenge.vaultId),
+          eq(credentials.rpId, rpID),
+        ),
+      )
     return {status: 'success', credentialId: credential.credentialId}
   })
 }

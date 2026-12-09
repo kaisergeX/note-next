@@ -125,6 +125,7 @@ export default function TrashList({
       {selected?.item.isEncrypted
         ? previewOpen && (
             <EncryptedDetail
+              key={selected.request}
               ownerId={ownerId}
               noteId={selected.item.id}
               readOnly

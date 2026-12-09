@@ -433,8 +433,17 @@ export const VaultControls = forwardRef<
     }
     return result
   }
+  const hasBrowserSupport = () =>
+    typeof crypto !== 'undefined' &&
+    Boolean(crypto.subtle) &&
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.locks)
   const start = (method: 'passphrase' | 'passkey') =>
     run(async (version) => {
+      if (!hasBrowserSupport()) {
+        setError(t('browserUnsupported'))
+        return
+      }
       setStarting(method)
       try {
         const created = await createVaultCandidate(ownerId, method)
@@ -696,9 +705,9 @@ export const VaultControls = forwardRef<
     }
     const receipt = z
       .strictObject({
-        operationId: z.uuid(),
+        operationId: canonicalIdSchema,
         intentDigest: z.string(),
-        appliedRevision: z.uuid(),
+        appliedRevision: canonicalIdSchema,
       })
       .parse(result.receipt)
     const {signature: _signature, ...intent} = request
@@ -781,6 +790,10 @@ export const VaultControls = forwardRef<
     authMethod: 'primary' | 'recovery',
   ) =>
     run(async (version) => {
+      if (!hasBrowserSupport()) {
+        setError(t('browserUnsupported'))
+        return
+      }
       if (
         !vault ||
         vault.authorizationVersion !== 1 ||
@@ -890,6 +903,10 @@ export const VaultControls = forwardRef<
   const unlock = () =>
     run(async (version) => {
       if (!vault || active) return
+      if (!hasBrowserSupport()) {
+        setError(t('browserUnsupported'))
+        return
+      }
       const epoch = currentVaultEpoch(),
         raw = await rawUnlock(recovery ? 'recovery' : 'primary')
       try {

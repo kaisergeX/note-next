@@ -148,15 +148,16 @@ export default function NotesCollection({
       window.removeEventListener('note-recovery-changed', refresh)
     }
   }, [])
-  const [unsavedEncryptedIds, setUnsavedEncryptedIds] = useState<Set<string>>(
-    () => new Set(),
-  )
+  const [unsavedEncrypted, setUnsavedEncrypted] = useState<{
+    ids: Set<string>
+    truncated: boolean
+  }>(() => ({ids: new Set(), truncated: false}))
   useEffect(() => {
     if (browserWorkOnly) return
     let active = true
     void listUnsavedEncryptedNoteIds(ownerId).then(
-      (noteIds) => {
-        if (active) setUnsavedEncryptedIds(new Set(noteIds))
+      ({ids, truncated}) => {
+        if (active) setUnsavedEncrypted({ids: new Set(ids), truncated})
       },
       () => {},
     )
@@ -597,6 +598,7 @@ export default function NotesCollection({
         ? {
             ...(preview ?? {id, title: null, content: null, theme: null}),
             title: decryptedTitle,
+            content: null,
             isEncrypted: false,
           }
         : (preview ?? {id, title: null, content: null, theme: null})
@@ -639,7 +641,11 @@ export default function NotesCollection({
             }}
             href={href}
             localOnly={!savedIdentity || unavailable}
-            pendingWork={copies.length > 0 || unsavedEncryptedIds.has(id)}
+            pendingWork={
+              copies.length > 0 ||
+              unsavedEncrypted.ids.has(id) ||
+              (Boolean(preview?.isEncrypted) && unsavedEncrypted.truncated)
+            }
             notice={unavailable ? t('draftOriginalUnavailable') : undefined}
             actions={
               !savedIdentity && groups.length === 1

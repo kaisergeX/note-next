@@ -12,7 +12,7 @@ Branch `feature/note-e2ee` implements opt-in client-side encrypted notes (PBKDF2
 
 - **Dev-only preview route:** `/preview/encrypted-notes` and `isPreviewPath` removed from the PR.
 - **Trashed encrypted note with unsaved local checkpoints:** keep local browser cards visible so unsynced edits are never silently discarded on Trash.
-- **Local-only draft discard:** confirmed "Discard browser copy" action added on unsynced pre-creation (`noteId === null && status !== 'synced'`) encrypted draft cards while unlocked (`components/note/encryption/encrypted-workspace.tsx`), with distinct confirmation copy for pure local drafts vs in-flight/retained copies.
+- **Local-only & retained draft discard:** confirmed "Discard browser copy" action added on unsynced pre-creation drafts (`noteId === null && status !== 'synced'`) and `retained` browser copies while unlocked (`components/note/encryption/encrypted-workspace.tsx`), with distinct confirmation copy for pure local drafts vs in-flight/retained copies.
 - **App-wide `reloadOnOnline={false}`:** retained with explanatory comment in `components/layouts/provider-wrapper.tsx` (Serwist's online reload would tear down an unlocked vault before pending autosave/checkpoints flush).
 - **Reserved `quarantined` status:** read-side safety guards retained and documented as reserved (`lib/notes/drafts.ts`, `lib/notes/encryption/storage.ts`) per [plan.md](plan.md).
 - **History hygiene:** leaked QA test credentials were scrubbed from branch history (`origin/feature/note-e2ee` clean across `origin/main..HEAD`). Rotating the local dev QA vault remains an owner action.
@@ -21,9 +21,11 @@ Branch `feature/note-e2ee` implements opt-in client-side encrypted notes (PBKDF2
 
 - **Static & unit/server suites (after final changes):**
   - `pnpm exec next typegen && pnpm lint` (`tsc --noEmit && eslint .`): **PASS** (0 errors, 0 warnings).
-  - `pnpm test:notes:encryption`: **30 + 2 PASS** (crypto, authorization, storage/recovery including non-RFC `generate_ulid` IDs, bounded body/origin/error-sanitization/stream-abort handling, runtime lifecycle).
-  - `pnpm test:notes:sync`: **69 PASS**.
-  - `pnpm test:notes:encryption:server` (disposable loopback DB): **10 PASS** (cursor tie-breaks, signed replacement receipts, legacy v0, concurrent setup/23505 idempotency + cross-account `vaultId` collision `invalid_input`, passkey upsert/conflict + `transports` preservation + reverse-proxy `AUTH_URL` validation, closed rollout, mode fences, DB constraints).
+  - `pnpm test:notes:encryption`: **32 + 2 PASS** (crypto, authorization, storage/recovery including non-RFC `generate_ulid` IDs, title ciphertext length cap, non-encrypted conflict refusal, bounded body/origin/error-sanitization/stream-abort handling, runtime lifecycle).
+  - `pnpm test:notes:sync`: **70 PASS** (including Node 24 `--no-experimental-webstorage` parity and ordinary `NoteSyncSession` encrypted-response fence).
+  - `scripts/note-search-client.test.ts` + `scripts/note-mutation.test.ts`: **PASS** (encrypted search exclusion and service-worker network/precache fences).
+  - `pnpm test:notes:encryption:server` (disposable loopback DB): **10 PASS** (cursor tie-breaks, signed replacement receipts, legacy v0, concurrent setup/23505 idempotency + cross-account `vaultId` collision `invalid_input`, passkey upsert/conflict + `transports` preservation + reverse-proxy `AUTH_URL` validation, closed rollout, mode fences, `encryptedPayload === null` across ordinary repository queries/mutations, DB constraints).
+  - `scripts/run-note-search-tests.mjs` (disposable loopback DB): **41 PASS** (`note-search`, `note-recovery`, `account-deletion`).
   - `pnpm test:notes` (disposable `_test` DB): **87 PASS**.
   - `scripts/note-autosave-http.test.ts` (against production preview `:3002`, including HTTP 426 `reload_required`): **1 PASS**.
 - **Playwright browser coverage (21/21 specs green across paired open `:3002` and closed `:3003` production servers with disposable loopback DBs dropped and verified absent):**
@@ -34,7 +36,7 @@ Branch `feature/note-e2ee` implements opt-in client-side encrypted notes (PBKDF2
   - `scripts/note-encryption-migration-rehearsal.mjs`: passed all 21 migrations on disposable loopback DBs for both clean (`148.67 ms`) and legacy-refusal/quarantine (`155.62 ms`) paths; DBs dropped.
   - `scripts/note-encryption-backup-rehearsal.mjs`: passed across fresh `chromium 158.0.8127.18`, `firefox 159.0`, and `webkit 27.2` profiles (`pg_dump -Fc`/`pg_restore`, pinned signer + receipts restoration, retry reconciliation, recovery-authorized replacement with flags closed, decryption, edit sync, relock); DBs dropped.
   - `scripts/note-encryption-upgrade.mjs`: not rerun recently (`.playwright-mcp/release-baseline` absent locally).
-- **CI workflow (`.github/workflows/ci.yml`):** wires `pnpm exec next typegen`, `pnpm lint`, `pnpm test:notes:encryption`, `pnpm test:notes:sync`, and PostgreSQL `node scripts/run-note-encryption-server-tests.mjs` with `permissions: contents: read` and 10-minute job timeouts. `pnpm build` and Playwright browser suites remain local/manual.
+- **CI workflow (`.github/workflows/ci.yml`):** wires `pnpm exec next typegen`, `pnpm lint`, `pnpm test:notes:encryption`, `pnpm test:notes:sync`, `scripts/note-search-client.test.ts`, `scripts/note-mutation.test.ts`, and PostgreSQL `node scripts/run-note-encryption-server-tests.mjs` + `node scripts/run-note-search-tests.mjs` with `permissions: contents: read` and 10-minute job timeouts. `pnpm build` and Playwright browser suites remain local/manual.
 - **Note on `verifySetupMatch`:** verifies server-side receipt consistency (`operationId`, `appliedRevision`, `primaryWrapper`) during lost-acknowledgement setup reconciliation. Receipts do not carry ECDSA signatures, so hostile-server substitution remains fail-visible at unlock rather than cryptographically rejected during setup reconciliation.
 
 ## Merge and rollout checklist

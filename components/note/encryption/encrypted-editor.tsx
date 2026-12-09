@@ -160,20 +160,6 @@ export default function EncryptedEditor({
   const [field, setField] = useState<'title' | 'body'>('body')
   const editorReadOnly =
     readOnly || Boolean(conflict) || recoveryPending || closePending
-  const title = useNoteEditor({
-    initialValue: content.title,
-    onChange: (v) => actions.current?.edit('title', v),
-    onFocus: () => setField('title'),
-    placeholder: tNote('editor.title'),
-    limitCharacter: NOTE_TITLE_MAX_LENGTH,
-    autofocus: focusOnOpen ? 'start' : false,
-    ariaLabel: t('title'),
-    editorVersion: version,
-    pending: !ready,
-    readOnly: editorReadOnly,
-    theme,
-    editorClassName: 'text-lg font-semibold wrap-anywhere sm:text-xl',
-  })
   const body = useNoteEditor({
     initialValue: content.content,
     onChange: (v) => actions.current?.edit('content', v),
@@ -185,6 +171,21 @@ export default function EncryptedEditor({
     readOnly: editorReadOnly,
     theme,
     editorClassName: 'h-full min-h-64',
+  })
+  const title = useNoteEditor({
+    initialValue: content.title,
+    onChange: (v) => actions.current?.edit('title', v),
+    onFocus: () => setField('title'),
+    onPressEnter: () => body?.commands.focus('start'),
+    placeholder: tNote('editor.title'),
+    limitCharacter: NOTE_TITLE_MAX_LENGTH,
+    autofocus: focusOnOpen ? 'start' : false,
+    ariaLabel: t('title'),
+    editorVersion: version,
+    pending: !ready,
+    readOnly: editorReadOnly,
+    theme,
+    editorClassName: 'text-lg font-semibold wrap-anywhere sm:text-xl',
   })
 
   useEffect(() => {
@@ -869,7 +870,10 @@ export default function EncryptedEditor({
       if (needsReconciliation)
         void flush()
           .then(() => {
-            if (valid()) setAttempt((value) => value + 1)
+            if (valid()) {
+              setReady(false)
+              setAttempt((value) => value + 1)
+            }
           })
           .catch(() => report('error'))
       else void save()
@@ -992,8 +996,8 @@ export default function EncryptedEditor({
                   return
                 event.preventDefault()
                 void (actions.current?.flush() ?? Promise.resolve())
-                  .catch(() => {})
-                  .finally(() => router.replace(maximizeHref))
+                  .then(() => router.replace(maximizeHref))
+                  .catch(() => setStatus('error'))
               }}
             >
               <IconMaximize />
@@ -1084,6 +1088,15 @@ export default function EncryptedEditor({
         </div>
         <div className="col-start-3 flex shrink-0 flex-wrap items-center justify-end gap-2">
           <EncryptedSaveStatus status={status} />
+          {!readOnly && status === 'reload_required' && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => window.location.reload()}
+            >
+              {t('reload')}
+            </Button>
+          )}
           {!readOnly && status === 'unauthenticated' && (
             <>
               <Link

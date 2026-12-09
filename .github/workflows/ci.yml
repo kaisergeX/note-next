@@ -29,6 +29,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm test:notes:encryption
       - run: pnpm test:notes:sync
+      - run: node --conditions=react-server --import tsx --test scripts/note-search-client.test.ts scripts/note-mutation.test.ts
 
   encryption-server:
     name: Encryption Server Tests
@@ -59,3 +60,4 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node scripts/run-note-encryption-server-tests.mjs
+      - run: node scripts/run-note-search-tests.mjs

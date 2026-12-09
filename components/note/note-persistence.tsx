@@ -28,6 +28,7 @@ type ExitRequest = {
   ownerId: string
   hasOrdinaryDrafts?: boolean
   hasEncryptedWork?: boolean
+  lockBlocked?: boolean
   resolve: (allowed: boolean) => void
 }
 export default function NotePersistence() {
@@ -168,23 +169,31 @@ export default function NotePersistence() {
       </Dialog.Header>
       <Dialog.Content className="pt-0 text-sm">
         <p id={descriptionId} className="text-ink-muted">
-          {t(discard ? 'exitDiscardBody' : 'exitDescription')}
+          {t(
+            discard
+              ? 'exitDiscardBody'
+              : exit?.lockBlocked
+                ? 'exitLockBlocked'
+                : 'exitDescription',
+          )}
         </p>
-        {!discard && (
+        {!discard && !exit?.lockBlocked && (
           <p className="text-ink-muted mt-2 text-xs">{t('exitRetention')}</p>
         )}
         {error && (
           <div className="text-destructive mt-3 text-sm" role="alert">
             <p>{t(discard ? 'recoveryFailed' : 'storageFailed')}</p>
-            <Button
-              variant="link"
-              onClick={() => {
-                const current = getNoteSync()
-                if (current) exportDrafts([current.record])
-              }}
-            >
-              {t('export')}
-            </Button>
+            {!discard && Boolean(getNoteSync()) && (
+              <Button
+                variant="link"
+                onClick={() => {
+                  const current = getNoteSync()
+                  if (current) exportDrafts([current.record])
+                }}
+              >
+                {t('export')}
+              </Button>
+            )}
           </div>
         )}
       </Dialog.Content>
@@ -238,15 +247,17 @@ export default function NotePersistence() {
             >
               {t('reviewNoteDrafts')}
             </Link>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              loading={busy}
-              className="h-auto min-h-10 whitespace-normal"
-              onClick={() => void keepAndContinue()}
-            >
-              {t('keepOnDevice')}
-            </Button>
+            {!exit?.lockBlocked && (
+              <Button
+                variant="secondary"
+                disabled={busy}
+                loading={busy}
+                className="h-auto min-h-10 whitespace-normal"
+                onClick={() => void keepAndContinue()}
+              >
+                {t('keepOnDevice')}
+              </Button>
+            )}
             <Button
               variant="danger"
               className="sm:mr-auto"

@@ -228,15 +228,22 @@ export async function hasUnsavedEncryptedRecovery(
     .count()
   return count > 0
 }
+const MAX_UNSAVED_ENCRYPTED_SCAN = 500
 export async function listUnsavedEncryptedNoteIds(
   ownerId: string,
-): Promise<string[]> {
+): Promise<{ids: string[]; truncated: boolean}> {
   const rows = await db.headers
     .where('ownerId')
     .equals(ownerId)
     .filter((header) => header.status !== 'synced')
+    .limit(MAX_UNSAVED_ENCRYPTED_SCAN + 1)
     .toArray()
-  return [...new Set(rows.map((header) => header.stableNoteId))]
+  const truncated = rows.length > MAX_UNSAVED_ENCRYPTED_SCAN
+  const bounded = truncated ? rows.slice(0, MAX_UNSAVED_ENCRYPTED_SCAN) : rows
+  return {
+    ids: [...new Set(bounded.map((header) => header.stableNoteId))],
+    truncated,
+  }
 }
 export async function listEncryptedNoteRecovery(
   ownerId: string,
@@ -263,7 +270,12 @@ export async function findEncryptedWorkingRecovery(
     .each((header) => {
       if (
         header.status !== 'retained' &&
-        (!latest || header.updatedAt > latest.updatedAt)
+        (!latest ||
+          header.updatedAt > latest.updatedAt ||
+          (header.updatedAt === latest.updatedAt &&
+            (header.generation > latest.generation ||
+              (header.generation === latest.generation &&
+                header.id > latest.id))))
       )
         latest = header
     })
@@ -387,9 +399,9 @@ export const cachedVaultSchema = z
   .strictObject({
     id: canonicalIdSchema,
     ownerId: canonicalIdSchema,
-    revision: z.uuid(),
-    setupId: z.uuid(),
-    lastOperationId: z.uuid(),
+    revision: canonicalIdSchema,
+    setupId: canonicalIdSchema,
+    lastOperationId: canonicalIdSchema,
     authorizationVersion: z.union([z.literal(0), z.literal(1)]).default(0),
     authorization: authorizationSchema
       .nullable()
@@ -427,6 +439,9 @@ export async function cacheConfirmedVault(input: ConfirmedVault) {
     revision: vault.revision,
     publicVault: vault,
   })
+}
+export async function clearCachedVault(ownerId: string) {
+  await db.vaults.delete(ownerId)
 }
 export async function getCachedVault(
   ownerId: string,

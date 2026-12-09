@@ -170,7 +170,7 @@ export const test = base.extend<{noteApp: NoteApp}>({
       expect((await session.json()).user?.id).toBe(user.id)
       const send = async (request: SyncRequest) => {
         const response = await context.request.post('/api/note/sync', {
-          headers: {Origin: baseURL!},
+          headers: {Origin: baseURL!, 'x-note-encryption-protocol': '1'},
           data: request,
         })
         expect(response.status()).toBe(200)

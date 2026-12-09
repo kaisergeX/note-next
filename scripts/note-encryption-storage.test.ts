@@ -10,7 +10,11 @@ import {
   openRecovery,
 } from '../lib/notes/encryption/crypto'
 import {createAuthorization} from '../lib/notes/encryption/authorization'
-import {encodeBase64url} from '../lib/notes/encryption/protocol'
+import {
+  encodeBase64url,
+  encryptedNotePayloadSchema,
+  MAX_ENCRYPTED_TITLE_CIPHERTEXT_BYTES,
+} from '../lib/notes/encryption/protocol'
 import {
   RecoverySealQueue,
   hasPendingEncryptedEdits,
@@ -410,6 +414,44 @@ test('parseConfirmedVault requires matching authorization version and payload', 
   )
   assert.throws(() => parseConfirmedVault({...v0, authorization}, ownerId))
   assert.throws(() => parseConfirmedVault(v1, randomUUID()), /Invalid vault/)
+
+  const nonRfcId = '55555555-5555-5555-5555-555555555555'
+  const nonRfcV0 = {
+    ...v0,
+    revision: nonRfcId,
+    setupId: nonRfcId,
+    lastOperationId: nonRfcId,
+  }
+  assert.equal(parseConfirmedVault(nonRfcV0, ownerId).revision, nonRfcId)
+})
+
+test('sendEncryptedFlight treats non-encrypted conflict payloads as terminal invalid_input', async () => {
+  const root = await importRoot(generateRoot())
+  const payload = await sealNote(
+    root,
+    ownerId,
+    {vaultId, noteId, contentId: randomUUID()},
+    {title: '<p>t</p>', content: '<p>b</p>'},
+  )
+  const request = prepareEncryptedWrite(payload, randomUUID(), null)
+  const result = await sendEncryptedFlight(
+    noteId,
+    request,
+    async () =>
+      new Response(
+        JSON.stringify({
+          status: 'conflict',
+          note: {
+            id: noteId,
+            revision: randomUUID(),
+            isEncrypted: false,
+            encryptedPayload: null,
+          },
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}},
+      ),
+  )
+  assert.deepEqual(result, {status: 'invalid_input'})
 })
 
 test('exceedsEncryptedNoteLimit rejects oversized UTF-8/JSON bodies as well as > 262144 chars', () => {
@@ -449,5 +491,29 @@ test('recovery and encrypted sync accept non-RFC generate_ulid 36-char hex IDs',
   assert.equal(
     (JSON.parse(request) as {payload: {noteId: string}}).payload.noteId,
     ulidNoteId,
+  )
+})
+
+test('encryptedNotePayloadSchema caps title ciphertext length independently of body size', async () => {
+  const root = await importRoot(generateRoot())
+  const payload = await sealNote(
+    root,
+    ownerId,
+    {vaultId, noteId, contentId: randomUUID()},
+    {title: '<p>ok</p>', content: '<p>body</p>'},
+  )
+  assert.equal(encryptedNotePayloadSchema.safeParse(payload).success, true)
+  const oversizedTitle = {
+    ...payload,
+    title: {
+      ...payload.title,
+      ciphertext: encodeBase64url(
+        new Uint8Array(MAX_ENCRYPTED_TITLE_CIPHERTEXT_BYTES + 1),
+      ),
+    },
+  }
+  assert.equal(
+    encryptedNotePayloadSchema.safeParse(oversizedTitle).success,
+    false,
   )
 })

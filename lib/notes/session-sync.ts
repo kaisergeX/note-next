@@ -506,6 +506,11 @@ export class NoteSyncSession {
         ].includes(result.status)
       )
         result = {status: 'retryable_error'}
+      if (
+        (result.status === 'success' || result.status === 'conflict') &&
+        result.note.isEncrypted
+      )
+        result = {status: 'invalid_input'}
     } catch {
       result = {status: 'retryable_error'}
     }
@@ -680,6 +685,8 @@ export class NoteSyncSession {
       result = {status: 'retryable_error'}
     }
     if (this.stopped) return false
+    if (result.status === 'success' && result.note.isEncrypted)
+      result = {status: 'invalid_input'}
     if (result.status === 'retryable_error') {
       this.publish({remoteCheckFailed: true})
       return false
@@ -927,11 +934,14 @@ export class NoteSyncSession {
       await this.persist()
       return {status: 'unavailable'}
     }
+    if (result.status === 'success' && result.note.isEncrypted)
+      result = {status: 'invalid_input'}
     if (result.status !== 'success') {
       this.publish({
         remoteCheckFailed: true,
         ...(result.status === 'unauthenticated' ||
-        result.status === 'account_changed'
+        result.status === 'account_changed' ||
+        result.status === 'invalid_input'
           ? {syncStatus: result.status}
           : {}),
       })
@@ -1265,13 +1275,29 @@ export async function discardAccountMemory(ownerId: string) {
 
 export async function removeAccountRecovery(ownerId: string) {
   await discardAccountMemory(ownerId)
+  const {discardBlockedEdits} = await import('./encryption/runtime')
+  discardBlockedEdits(ownerId)
   await clearAccountDrafts(ownerId)
 }
 
 export async function requestAccountExit(): Promise<boolean> {
   if (!account) return true
   const {lockVault} = await import('./encryption/runtime')
-  if (!(await lockVault(account))) return false
+  if (!(await lockVault(account))) {
+    return await new Promise<boolean>((resolve) =>
+      window.dispatchEvent(
+        new CustomEvent('note-account-exit', {
+          detail: {
+            ownerId: account,
+            hasOrdinaryDrafts: false,
+            hasEncryptedWork: true,
+            lockBlocked: true,
+            resolve,
+          },
+        }),
+      ),
+    )
+  }
   const controller = getNoteSync()
   const durable = !controller?.dirty || (await controller.persist())
   try {

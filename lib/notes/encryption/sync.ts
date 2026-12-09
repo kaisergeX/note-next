@@ -90,6 +90,13 @@ export async function sendEncryptedFlight(
     )
     if (response.status === 401) return {status: 'unauthenticated'}
     const result = await response.json()
+    if (
+      result.status === 'conflict' &&
+      result.note &&
+      typeof result.note === 'object' &&
+      (result.note as {isEncrypted?: unknown}).isEncrypted === false
+    )
+      return {status: 'invalid_input'}
     if (result.status === 'success' || result.status === 'conflict')
       return {
         status: result.status,

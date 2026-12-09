@@ -37,6 +37,7 @@ import NoteCard, {
 } from '~/components/note/note-card'
 import NoteMasonry from '~/components/note/note-masonry'
 import {noteText} from '~/lib/notes/text'
+import {meaningfulContent} from '~/lib/notes/sync'
 import {performNoteMutation} from '~/lib/notes/client-mutation'
 import {noteMutationSucceeded} from '~/lib/notes/lifecycle'
 import {openNote, openNoteTitle} from '~/lib/notes/encryption/crypto'
@@ -49,9 +50,11 @@ import {
 } from '~/lib/notes/encryption/protocol'
 import {
   cacheConfirmedVault,
+  clearCachedVault,
   clearEncryptedRecovery,
   getCachedVault,
   listEncryptedRecovery,
+  listUnsavedEncryptedNoteIds,
   parseConfirmedVault,
   type RecoveryHeader,
 } from '~/lib/notes/encryption/storage'
@@ -158,11 +161,27 @@ function EncryptedList({
   const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null)
   const [discardPending, setDiscardPending] = useState(false)
   const [discardErrorId, setDiscardErrorId] = useState<string | null>(null)
+  const [unsaved, setUnsaved] = useState<{
+    ids: Set<string>
+    truncated: boolean
+  }>(() => ({ids: new Set(), truncated: false}))
   const discardConfirmButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (confirmDiscardId)
       requestAnimationFrame(() => discardConfirmButton.current?.focus())
   }, [confirmDiscardId])
+  useEffect(() => {
+    let active = true
+    void listUnsavedEncryptedNoteIds(ownerId).then(
+      ({ids, truncated}) => {
+        if (active) setUnsaved({ids: new Set(ids), truncated})
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [ownerId, retry, localRetry])
   useEffect(() => {
     let active = true
     void listEncryptedRecovery(ownerId, offset, 50)
@@ -245,10 +264,16 @@ function EncryptedList({
                 // note when the title is blank so an empty note can use the same
                 // "Empty note" card as the ordinary collection.
                 if (!label && !controller.signal.aborted) {
-                  const remote = await fetchEncryptedNote(
-                    row.id,
-                    controller.signal,
-                  )
+                  let remote = null
+                  try {
+                    remote = await fetchEncryptedNote(row.id, controller.signal)
+                  } catch (fetchErr) {
+                    if (controller.signal.aborted) throw fetchErr
+                    // Network/503 read failure must not mislabel an already
+                    // authenticated blank-title note as damaged ciphertext or
+                    // render an empty card box.
+                    label = t('untitled')
+                  }
                   if (remote) {
                     const opened = await openNote(
                       root,
@@ -258,8 +283,10 @@ function EncryptedList({
                     )
                     label = noteText(opened.title)
                     bodyText = noteText(opened.content) || undefined
+                    empty = !meaningfulContent(opened)
+                  } else if (!label) {
+                    label = t('untitled')
                   }
-                  empty = !label && !bodyText
                 }
               } catch (err) {
                 if (controller.signal.aborted) throw err
@@ -358,7 +385,9 @@ function EncryptedList({
     }
   }
   const canDiscardLocal = (row: RecoveryHeader) =>
-    unlocked && row.noteId === null && row.status !== 'synced'
+    unlocked &&
+    row.status !== 'synced' &&
+    (row.noteId === null || row.status === 'retained')
   const discardLocalDraft = async (row: RecoveryHeader) => {
     if (!canDiscardLocal(row)) return
     setDiscardPending(true)
@@ -430,6 +459,8 @@ function EncryptedList({
             destructive: true,
             disabled: trashPending,
             onSelect: () =>
+              unsaved.truncated ||
+              unsaved.ids.has(noteId) ||
               unsavedFor(noteId).length > 0
                 ? setConfirmTrashId(noteId)
                 : void trashNote(noteId),
@@ -686,37 +717,111 @@ function EncryptedList({
                       )}
                     </Button>
                     {versionsFor(id).length > 0 && (
-                      <div className="flex flex-wrap gap-1 px-3 pb-2">
+                      <div className="flex flex-wrap items-center gap-1 px-3 pb-2">
                         {versionsFor(id).map((version) => (
-                          <Button
+                          <span
                             key={version.id}
-                            variant="link"
-                            size="sm"
-                            aria-label={t('localVersion', {
-                              date: dateFormat.format(version.updatedAt),
-                            })}
-                            title={t('localVersion', {
-                              date: dateFormat.format(version.updatedAt),
-                            })}
-                            onClick={(event) =>
-                              unlocked
-                                ? select(
-                                    {
-                                      noteId: id,
-                                      recordId: version.id,
-                                      focusOnOpen: event.detail === 0,
-                                    },
-                                    event.currentTarget,
-                                  )
-                                : requestUnlock()
-                            }
+                            className="inline-flex items-center"
                           >
-                            <IconDeviceLaptop size={14} aria-hidden />
-                            {dateFormat.format(version.updatedAt)}
-                          </Button>
+                            <Button
+                              variant="link"
+                              size="sm"
+                              aria-label={t('localVersion', {
+                                date: dateFormat.format(version.updatedAt),
+                              })}
+                              title={t('localVersion', {
+                                date: dateFormat.format(version.updatedAt),
+                              })}
+                              onClick={(event) =>
+                                unlocked
+                                  ? select(
+                                      {
+                                        noteId: id,
+                                        recordId: version.id,
+                                        focusOnOpen: event.detail === 0,
+                                      },
+                                      event.currentTarget,
+                                    )
+                                  : requestUnlock()
+                              }
+                            >
+                              <IconDeviceLaptop size={14} aria-hidden />
+                              {dateFormat.format(version.updatedAt)}
+                            </Button>
+                            {canDiscardLocal(version) && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                iconOnly
+                                disabled={discardPending}
+                                aria-label={t('discardLocal')}
+                                title={t('discardLocal')}
+                                onClick={() => {
+                                  setDiscardErrorId(null)
+                                  setConfirmDiscardId(version.id)
+                                }}
+                              >
+                                <IconTrash size={14} aria-hidden />
+                              </Button>
+                            )}
+                          </span>
                         ))}
                       </div>
                     )}
+                    {(() => {
+                      const discarding = versionsFor(id).find(
+                        (version) =>
+                          canDiscardLocal(version) &&
+                          (confirmDiscardId === version.id ||
+                            discardErrorId === version.id),
+                      )
+                      if (!discarding) return null
+                      return (
+                        <>
+                          {unlocked && discardErrorId === discarding.id && (
+                            <p
+                              role="alert"
+                              className="text-destructive px-4 pb-3 text-sm"
+                            >
+                              {t('discardLocalFailed')}
+                            </p>
+                          )}
+                          {confirmDiscardId === discarding.id && (
+                            <div
+                              role="region"
+                              aria-label={t('discardLocal')}
+                              className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm"
+                            >
+                              <p>{t('confirmDiscardLocalFlight')}</p>
+                              <div className="mt-2 flex flex-wrap gap-2">
+                                <Button
+                                  ref={discardConfirmButton}
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={discardPending}
+                                  onClick={() =>
+                                    void discardLocalDraft(discarding)
+                                  }
+                                >
+                                  {t('discardLocal')}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={discardPending}
+                                  onClick={() => {
+                                    setConfirmDiscardId(null)
+                                    setDiscardErrorId(null)
+                                  }}
+                                >
+                                  {tNote('recovery.cancel')}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()}
                     {trashErrorId === id && (
                       <p role="alert" className="text-destructive px-4 pb-10">
                         {tNote('trash.moveFailed')}
@@ -865,58 +970,73 @@ export default function EncryptedWorkspace({
   const unlocked = useVaultUnlocked(ownerId, vault?.id ?? '')
   const state = useLockState(ownerId)
   const fullPage = Boolean(initial && !modal)
+  const refreshSeq = useRef(0)
+  const latestRefresh = useRef<Promise<ConfirmedVault | null> | null>(null)
   const refresh = useCallback(
     async (
       requireOnline = false,
       validate?: (vault: ConfirmedVault | null) => void | Promise<void>,
     ) => {
-      let res: Response
-      try {
-        res = await fetch('/api/note-vault', {cache: 'no-store'})
-      } catch (error) {
-        if (requireOnline) throw error
-        const cached = await getCachedVault(ownerId)
-        if (!cached) throw error
-        if (alive.current) {
-          setVault(cached)
-          setOffline(true)
+      const seq = ++refreshSeq.current
+      const run = (async (): Promise<ConfirmedVault | null> => {
+        let res: Response
+        try {
+          res = await fetch('/api/note-vault', {cache: 'no-store'})
+        } catch (error) {
+          if (requireOnline) throw error
+          const cached = await getCachedVault(ownerId)
+          if (!cached) throw error
+          if (alive.current && seq === refreshSeq.current) {
+            setVault(cached)
+            setOffline(true)
+            setFailed(false)
+          }
+          return cached
+        }
+        if (!res.ok) throw new Error('Vault unavailable')
+        const {
+          status,
+          vault: row,
+        }: {status: string; vault: ConfirmedVault | null} = await res.json()
+        if (status !== 'success') throw new Error('Vault unavailable')
+        let next: ConfirmedVault | null = null
+        if (row !== null) {
+          next = parseConfirmedVault(
+            {
+              id: row.id,
+              ownerId: row.ownerId,
+              revision: row.revision,
+              setupId: row.setupId,
+              lastOperationId: row.lastOperationId,
+              authorizationVersion: row.authorizationVersion,
+              authorization: row.authorization,
+              primaryWrapper: row.primaryWrapper,
+              recoveryWrapper: row.recoveryWrapper,
+            },
+            ownerId,
+          )
+          await validate?.(next)
+          if (seq === refreshSeq.current) await cacheConfirmedVault(next)
+        } else {
+          await validate?.(null)
+          if (seq === refreshSeq.current)
+            await clearCachedVault(ownerId).catch(() => {})
+        }
+        if (alive.current && seq === refreshSeq.current) {
+          setVault(next)
+          setOffline(false)
           setFailed(false)
         }
-        return cached
+        return next
+      })()
+      latestRefresh.current = run
+      const result = await run
+      if (seq !== refreshSeq.current && latestRefresh.current) {
+        const current = await latestRefresh.current
+        await validate?.(current)
+        return current
       }
-      if (!res.ok) throw new Error('Vault unavailable')
-      const {
-        status,
-        vault: row,
-      }: {status: string; vault: ConfirmedVault | null} = await res.json()
-      if (status !== 'success') throw new Error('Vault unavailable')
-      let next: ConfirmedVault | null = null
-      if (row !== null) {
-        next = parseConfirmedVault(
-          {
-            id: row.id,
-            ownerId: row.ownerId,
-            revision: row.revision,
-            setupId: row.setupId,
-            lastOperationId: row.lastOperationId,
-            authorizationVersion: row.authorizationVersion,
-            authorization: row.authorization,
-            primaryWrapper: row.primaryWrapper,
-            recoveryWrapper: row.recoveryWrapper,
-          },
-          ownerId,
-        )
-        await validate?.(next)
-        await cacheConfirmedVault(next)
-      } else {
-        await validate?.(null)
-      }
-      if (alive.current) {
-        setVault(next)
-        setOffline(false)
-        setFailed(false)
-      }
-      return next
+      return result
     },
     [ownerId, setOffline, setFailed],
   )

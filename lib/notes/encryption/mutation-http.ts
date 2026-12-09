@@ -1,5 +1,13 @@
 import {MalformedBodyError, readEncryptionBody} from './read-body'
 
+const loggedOriginMismatches = new Set<string>()
+function warnOriginMismatch(key: string, detail: string) {
+  if (loggedOriginMismatches.has(key) || loggedOriginMismatches.size >= 16)
+    return
+  loggedOriginMismatches.add(key)
+  console.warn(`[note-origin] Rejected mutation: ${detail}`)
+}
+
 export function hasValidOrigin(
   request: {headers: Pick<Headers, 'get'>; nextUrl: {origin: string}},
   authUrl = process.env.AUTH_URL,
@@ -10,11 +18,24 @@ export function hasValidOrigin(
   if (configured) {
     try {
       const parsed = new URL(configured)
-      return (
-        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-        origin === parsed.origin
-      )
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        warnOriginMismatch(
+          `scheme:${parsed.protocol}`,
+          `AUTH_URL uses unsupported protocol (${parsed.protocol})`,
+        )
+        return false
+      }
+      if (origin !== parsed.origin) {
+        const safeOrigin = JSON.stringify(origin).slice(0, 200)
+        warnOriginMismatch(
+          `mismatch:${parsed.origin}`,
+          `Origin ${safeOrigin} does not match configured AUTH_URL origin ${parsed.origin}`,
+        )
+        return false
+      }
+      return true
     } catch {
+      warnOriginMismatch('invalid-auth-url', 'AUTH_URL is not a valid URL')
       return false
     }
   }

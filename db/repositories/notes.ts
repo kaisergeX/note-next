@@ -52,6 +52,9 @@ type NoteDatabase = Pick<
 function createNoteQueries(db: NoteDatabase) {
   const projection = {
     ...getTableColumns(notesTable),
+    // Ordinary note queries and mutations omit ciphertext; encrypted bodies load
+    // exclusively through db/repositories/note-encryption.ts.
+    encryptedPayload: sql<null>`null`,
     // Preserve PostgreSQL microseconds; Date alone loses precision.
     deadlineToken: sql<
       string | null
@@ -162,11 +165,7 @@ function createNoteQueries(db: NoteDatabase) {
   async function getTrashNotes(ownerId: string) {
     if (!validOwner(ownerId)) return []
     return db
-      .select({
-        ...projection,
-        // Trash cards use metadata only; fetch encrypted bodies on detail open.
-        encryptedPayload: sql<unknown>`null`,
-      })
+      .select(projection)
       .from(notesTable)
       .where(and(owned(ownerId), recoverable))
       .orderBy(desc(notesTable.pendingDeleteAt), desc(notesTable.id))

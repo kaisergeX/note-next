@@ -50,7 +50,9 @@ function setup(
     createdAt: new Date(),
     updatedAt: new Date(),
   }
-  usePersistStore.persist.setOptions({
+  // Node 24 omits globalThis.localStorage, so zustand's persist middleware
+  // skips attaching .persist when default storage is unavailable.
+  usePersistStore.persist?.setOptions({
     storage: {getItem: () => null, setItem: () => {}, removeItem: () => {}},
   })
   usePersistStore.getState().resetNoteStore()
@@ -1522,3 +1524,39 @@ for (const choice of ['saved', 'acknowledged read'] as const) {
     assert.equal(records.has(controller.record.id), false)
   })
 }
+
+test('ordinary NoteSyncSession converts encrypted send and read responses to invalid_input without losing drafts', async (t) => {
+  const encryptedRemote = (base: Note): Note => ({
+    ...base,
+    title: null,
+    content: null,
+    isEncrypted: true,
+    vaultId: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+  })
+  const {controller, baseline, records, io} = setup(t, async () => ({
+    status: 'conflict',
+    note: encryptedRemote(baseline),
+  }))
+  await controller.hydrate()
+  usePersistStore.getState().setMutateNoteData({content: 'Local plaintext'})
+  await controller.flush('save', true)
+  assert.equal(
+    usePersistStore.getState().noteSession?.syncStatus,
+    'invalid_input',
+  )
+  assert.equal(controller.record.draft.content, 'Local plaintext')
+  assert.equal(controller.record.conflict, undefined)
+  assert.equal(records.has(controller.record.id), true)
+
+  io.read = async () => ({status: 'success', note: encryptedRemote(baseline)})
+  const refreshed = await controller.refreshRemote()
+  assert.equal(refreshed, false)
+  assert.equal(
+    usePersistStore.getState().noteSession?.syncStatus,
+    'invalid_input',
+  )
+  assert.equal(controller.record.draft.content, 'Local plaintext')
+  assert.equal(controller.record.baseline.isEncrypted, false)
+  assert.equal(records.has(controller.record.id), true)
+})

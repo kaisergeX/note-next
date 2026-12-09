@@ -808,9 +808,29 @@ test('ciphertext create/save retries, owner and mode fences, tombstones, header-
   const headers = await repo.headers(f.owner.id, null, false)
   assert.equal(headers.length, 1)
   assert.ok(!JSON.stringify(headers).includes('body'))
+  const plainNote = await plain.getNote(f.owner.id, noteId)
+  assert.equal(plainNote?.encryptedPayload, null)
+  assert.ok(
+    !JSON.stringify(plainNote).includes(request.payload.body.ciphertext),
+  )
   const trashed = await plain.moveNoteToTrash(f.owner.id, noteId)
   assert.equal(trashed.status, 'success')
   if (trashed.status !== 'success') throw Error('trash failed')
+  assert.equal(trashed.note.encryptedPayload, null)
+  assert.ok(
+    !JSON.stringify(trashed.note).includes(request.payload.body.ciphertext),
+  )
+  const restored = await plain.restoreNote(
+    f.owner.id,
+    noteId,
+    trashed.note.deadlineToken,
+  )
+  assert.equal(restored.status, 'success')
+  if (restored.status !== 'success') throw Error('restore failed')
+  assert.equal(restored.note.encryptedPayload, null)
+  const trashedAgain = await plain.moveNoteToTrash(f.owner.id, noteId)
+  assert.equal(trashedAgain.status, 'success')
+  if (trashedAgain.status !== 'success') throw Error('second trash failed')
   assert.equal(
     (await repo.write(f.owner.id, noteId, save)).status,
     'unavailable',
@@ -823,12 +843,20 @@ test('ciphertext create/save retries, owner and mode fences, tombstones, header-
   assert.equal(trash.length, 1)
   assert.equal(trash[0].encryptedPayload, null)
   assert.ok(!JSON.stringify(trash).includes(request.payload.body.ciphertext))
+  const trashSingle = await plain.getTrashNote(f.owner.id, noteId)
+  assert.equal(trashSingle?.encryptedPayload, null)
+  assert.ok(
+    !JSON.stringify(trashSingle).includes(request.payload.body.ciphertext),
+  )
   assert.equal((await repo.headers(f.owner.id, null, true)).length, 1)
-  await plain.permanentlyDeleteTrashedNote(
+  const deleted = await plain.permanentlyDeleteTrashedNote(
     f.owner.id,
     noteId,
-    trashed.note.deadlineToken,
+    trashedAgain.note.deadlineToken,
   )
+  assert.equal(deleted.status, 'success')
+  if (deleted.status === 'success')
+    assert.equal(deleted.note.encryptedPayload, null)
   process.env.NOTE_ENCRYPTION_CREATION_ENABLED = 'true'
   assert.equal(
     (await repo.write(f.owner.id, noteId, request)).status,

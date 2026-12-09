@@ -4,6 +4,8 @@ export const ENCRYPTION_VERSION = 1
 export const PASSPHRASE_PROFILE = 'pbkdf2-sha256-600000'
 export const MAX_NOTE_BYTES = 1048576
 export const MAX_ENCRYPTED_TITLE_LENGTH = 765
+export const MAX_ENCRYPTED_TITLE_CIPHERTEXT_BYTES =
+  MAX_ENCRYPTED_TITLE_LENGTH * 6 + 2 + 16
 export const MAX_RECOVERY_BYTES = 8388608
 export const canonicalIdSchema = z
   .string()
@@ -80,9 +82,11 @@ export const encryptedNotePayloadSchema = z
   })
   .refine(
     (value) =>
+      decodedLength(value.title.ciphertext) <=
+        MAX_ENCRYPTED_TITLE_CIPHERTEXT_BYTES &&
       decodedLength(value.title.ciphertext) +
         decodedLength(value.body.ciphertext) <=
-      MAX_NOTE_BYTES + 32,
+        MAX_NOTE_BYTES + 32,
   )
 export type EncryptedNotePayload = z.infer<typeof encryptedNotePayloadSchema>
 export const vaultWrapperSchema = z
