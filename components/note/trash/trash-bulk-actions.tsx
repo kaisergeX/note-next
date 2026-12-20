@@ -15,6 +15,7 @@ import {
 } from '~/app/[locale]/(note)/collection/trash/actions'
 import {EMPTY_TRASH_PHRASES, type TrashPreview} from '~/lib/notes/trash-bulk'
 import {publishAccountDataEvent} from '~/lib/account/client-events'
+import {clearSyncedEncryptedRecovery} from '~/lib/notes/encryption/storage'
 
 type Mode = 'restore' | 'empty'
 
@@ -118,6 +119,10 @@ export default function TrashBulkActions({
         )
         return
       }
+      if (result.deletedIds)
+        void clearSyncedEncryptedRecovery(ownerId, result.deletedIds).catch(
+          () => {},
+        )
       setOpen(false)
       publishAccountDataEvent({ownerId, type: 'trash-updated'})
       onComplete()

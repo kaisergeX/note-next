@@ -14,9 +14,10 @@ export default async function TrashPage() {
         ownerId={userInfo.id}
         items={notes.map((note) => ({
           id: note.id,
-          title: noteText(note.title),
-          excerpt: noteText(note.content).slice(0, 240),
-          isEmpty: !meaningfulContent(note),
+          isEncrypted: note.isEncrypted,
+          title: note.isEncrypted ? '' : noteText(note.title),
+          excerpt: note.isEncrypted ? '' : noteText(note.content).slice(0, 240),
+          isEmpty: !note.isEncrypted && !meaningfulContent(note),
           deadlineToken: note.deadlineToken!,
           theme: note.theme,
         }))}

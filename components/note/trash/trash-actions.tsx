@@ -12,15 +12,18 @@ import {
 import {useRouter} from '~/i18n/navigation'
 import {performNoteMutation} from '~/lib/notes/client-mutation'
 import {noteMutationSucceeded} from '~/lib/notes/lifecycle'
+import {clearSyncedEncryptedRecovery} from '~/lib/notes/encryption/storage'
 import type {TrashItem} from '~/lib/notes/text'
 
 export default function TrashActions({
+  ownerId,
   item,
   disabled,
   compact = false,
   onComplete,
   onBusyChange,
 }: {
+  ownerId: string
   item: TrashItem
   disabled?: boolean
   compact?: boolean
@@ -28,6 +31,7 @@ export default function TrashActions({
   onBusyChange?: (busy: boolean) => void
 }) {
   const t = useTranslations('note.trash')
+  const tNote = useTranslations('note')
   const router = useRouter()
   const busy = useRef(false)
   const [pending, startTransition] = useTransition()
@@ -35,7 +39,9 @@ export default function TrashActions({
   const [error, setError] = useState<string>()
   const labelId = useId()
   const descriptionId = useId()
-  const title = item.title || t('untitled')
+  const title = item.isEncrypted
+    ? tNote('encryption.lockedNote')
+    : item.title || t('untitled')
   const close = () => {
     setConfirming(false)
   }
@@ -57,10 +63,20 @@ export default function TrashActions({
               ? t('changed')
               : t('actionFailed'),
           )
-          if (result.status === 'conflict' || result.status === 'unavailable')
+          if (result.status === 'conflict' || result.status === 'unavailable') {
+            // A lost delete reply still deleted the note on the server.
+            if (remove && result.status === 'unavailable' && result.deleted)
+              void clearSyncedEncryptedRecovery(ownerId, [item.id]).catch(
+                () => {},
+              )
             router.refresh()
+          }
           return
         }
+        // Not awaited: the note is deleted whether or not this browser can
+        // tidy up after it.
+        if (remove)
+          void clearSyncedEncryptedRecovery(ownerId, [item.id]).catch(() => {})
         close()
         onComplete()
       } finally {

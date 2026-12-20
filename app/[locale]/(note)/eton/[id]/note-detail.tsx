@@ -31,8 +31,9 @@ export default function NoteDetail({
       error={session.error}
       creating={!noteData}
       onClose={() =>
-        void session.saveAndLeave(() => {
-          router.replace(noteReturnPath(source))
+        void session.saveAndLeave((left) => {
+          // Redirecting now would pull the user off wherever Back took them.
+          if (!left) router.replace(noteReturnPath(source))
         })
       }
       onTrash={() =>

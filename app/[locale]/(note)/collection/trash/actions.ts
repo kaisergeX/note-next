@@ -80,7 +80,11 @@ async function mutate(
   } catch {
     console.error('Bulk trash cache invalidation failed')
   }
-  return {status: 'success', count: result.count}
+  return {
+    status: 'success',
+    count: result.count,
+    ...(remove ? {deletedIds: result.ids} : {}),
+  }
 }
 
 export async function restoreAllTrashAction(

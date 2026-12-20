@@ -41,6 +41,7 @@ export default function TrashPreviewDialog({
   onComplete: () => void
 }) {
   const t = useTranslations('note.trash')
+  const tNote = useTranslations('note')
   const titleId = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const previousFocus = useRef<Element | null>(null)
@@ -96,6 +97,9 @@ export default function TrashPreviewDialog({
     if (!busy) onClose()
   }
   const theme = note?.theme ?? item.theme
+  const title = item.isEncrypted
+    ? tNote('encryption.lockedNote')
+    : item.title || t('untitled')
   return (
     <Dialog
       ref={dialog}
@@ -134,12 +138,12 @@ export default function TrashPreviewDialog({
         <h2
           id={titleId}
           className={
-            item.title
+            item.title || item.isEncrypted
               ? 'min-w-0 flex-1 font-serif text-xl font-semibold wrap-anywhere'
               : 'sr-only'
           }
         >
-          {item.title || t('untitled')}
+          {title}
         </h2>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <Badge status="neutral" className="shrink-0">
@@ -197,6 +201,7 @@ export default function TrashPreviewDialog({
             <ExpiryDate deadline={item.deadlineToken} />
           </p>
           <TrashActions
+            ownerId={ownerId}
             item={item}
             disabled={!online}
             onBusyChange={setBusy}

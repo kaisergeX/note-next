@@ -5,15 +5,18 @@ import {useTranslations} from 'next-intl'
 import {useRouter} from '~/i18n/navigation'
 import Button from '~/components/ui/button'
 import NoteCard, {
+  noteCardTriggerClass,
   NoteCardEmpty,
   NoteCardFooter,
   NoteCardSummary,
+  NoteEmptyState,
 } from '~/components/note/note-card'
 import type {TrashItem} from '~/lib/notes/text'
 import TrashActions from './trash-actions'
 import ExpiryDate from './expiry-date'
 import {useTrashRefresh} from './use-trash-refresh'
 import TrashBulkActions from './trash-bulk-actions'
+import EncryptedDetail from '../encryption/encrypted-detail'
 import TrashPreviewDialog from './trash-preview-dialog'
 
 export default function TrashList({
@@ -32,6 +35,7 @@ export default function TrashList({
   const [selected, setSelected] = useState<{item: TrashItem; request: number}>()
   const [previewOpen, setPreviewOpen] = useState(false)
   const previewRequest = useRef(0)
+  const previewOpener = useRef<HTMLElement | null>(null)
   const {now, online} = useTrashRefresh(
     serverNow,
     items.map((item) => item.deadlineToken),
@@ -62,18 +66,23 @@ export default function TrashList({
                 <Button
                   variant="ghost"
                   pressMotion={false}
-                  className="block h-auto w-full flex-1 p-4 text-left font-normal whitespace-normal"
+                  className={noteCardTriggerClass}
                   aria-label={t('previewNamed', {
-                    title: item.isEmpty
-                      ? tNote('emptyNote')
-                      : item.title || t('untitled'),
+                    title: item.isEncrypted
+                      ? tNote('encryption.lockedNote')
+                      : item.isEmpty
+                        ? tNote('emptyNote')
+                        : item.title || t('untitled'),
                   })}
-                  onClick={() => {
+                  onClick={(event) => {
+                    previewOpener.current = event.currentTarget
                     setSelected({item, request: ++previewRequest.current})
                     setPreviewOpen(true)
                   }}
                 >
-                  {item.isEmpty ? (
+                  {item.isEncrypted ? (
+                    <p>{tNote('encryption.lockedNote')}</p>
+                  ) : item.isEmpty ? (
                     <NoteCardEmpty label={tNote('emptyNote')} />
                   ) : (
                     <>
@@ -93,6 +102,7 @@ export default function TrashList({
                 <NoteCardFooter
                   actions={
                     <TrashActions
+                      ownerId={ownerId}
                       item={item}
                       compact
                       disabled={!online}
@@ -113,34 +123,49 @@ export default function TrashList({
           ))}
         </ul>
       ) : (
-        <section className="bg-dotgrid border-hairline rounded-xl border px-4 py-16 text-center">
-          <h2 className="font-serif text-xl">{t('emptyTitle')}</h2>
-          <p className="text-ink-muted mt-2 text-sm">{t('emptyBody')}</p>
-        </section>
+        <NoteEmptyState title={t('emptyTitle')} body={t('emptyBody')} />
       )}
-      {selected && (
-        <TrashPreviewDialog
-          key={selected.request}
-          item={selected.item}
-          ownerId={ownerId}
-          open={previewOpen}
-          online={online}
-          available={visible.some(
-            (item) =>
-              item.id === selected.item.id &&
-              item.deadlineToken === selected.item.deadlineToken,
+      {selected?.item.isEncrypted
+        ? previewOpen && (
+            <EncryptedDetail
+              key={selected.request}
+              ownerId={ownerId}
+              noteId={selected.item.id}
+              readOnly
+              modal
+              onClose={() => {
+                setPreviewOpen(false)
+                const opener = previewOpener.current
+                previewOpener.current = null
+                requestAnimationFrame(() => {
+                  if (opener?.isConnected) opener.focus()
+                })
+              }}
+            />
+          )
+        : selected && (
+            <TrashPreviewDialog
+              key={selected.request}
+              item={selected.item}
+              ownerId={ownerId}
+              open={previewOpen}
+              online={online}
+              available={visible.some(
+                (item) =>
+                  item.id === selected.item.id &&
+                  item.deadlineToken === selected.item.deadlineToken,
+              )}
+              onClose={() => setPreviewOpen(false)}
+              onComplete={() => {
+                setPreviewOpen(false)
+                setRemoved((previous) => [
+                  ...previous,
+                  `${selected.item.id}:${selected.item.deadlineToken}`,
+                ])
+                router.refresh()
+              }}
+            />
           )}
-          onClose={() => setPreviewOpen(false)}
-          onComplete={() => {
-            setPreviewOpen(false)
-            setRemoved((previous) => [
-              ...previous,
-              `${selected.item.id}:${selected.item.deadlineToken}`,
-            ])
-            router.refresh()
-          }}
-        />
-      )}
     </>
   )
 }

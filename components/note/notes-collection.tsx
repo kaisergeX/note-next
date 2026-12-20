@@ -37,15 +37,26 @@ import {
 } from '~/lib/notes/search-reconciliation'
 import {NoteSearchRequestError} from '~/lib/notes/search-client'
 import NoteSearchControls from './note-search-controls'
+import {
+  useUnlockedVaultId,
+  useVaultUnlocked,
+} from '~/lib/notes/encryption/runtime'
+import {
+  listUnsavedEncryptedNoteIds,
+  subscribeEncryptedRecoveryChanges,
+} from '~/lib/notes/encryption/storage'
+import {useEncryptedTitles} from './encryption/use-encrypted-titles'
 
 export default function NotesCollection({
   ownerId,
   initialPage,
   browserWorkOnly = false,
+  encryptionVisible = false,
 }: {
   ownerId: string
   initialPage?: NotePage
   browserWorkOnly?: boolean
+  encryptionVisible?: boolean
 }) {
   const t = useTranslations('note.recovery')
   const editor = useTranslations('note.editor')
@@ -56,6 +67,8 @@ export default function NotesCollection({
   const setFilter = (filter: 'all' | 'review') =>
     setCollection((state) => ({...state, filter}))
   const [composing, setComposing] = useState(false)
+  // A separate collection filter; search still excludes encrypted notes.
+  const [encryptedOnly, setEncryptedOnly] = useState(false)
   const search = useNoteSearch(
     ownerId,
     browserWorkOnly ? '' : collection.search,
@@ -73,6 +86,70 @@ export default function NotesCollection({
     initialPage,
     records,
   )
+  const collectionText = useTranslations('note.collections')
+  // From the unlocked session: the browser may have no stored copy of the vault.
+  const activeVaultId = useUnlockedVaultId(ownerId)
+  const vaultUnlocked = useVaultUnlocked(ownerId, activeVaultId ?? '')
+  const [recoveryRefresh, setRecoveryRefresh] = useState(0)
+  const encryptedIdsKey = useMemo(() => {
+    const targets = new Map<string, string>()
+    const add = (note: {
+      id: string
+      authorId: string
+      isEncrypted?: boolean
+      createdAt?: string | number | Date
+    }) => {
+      if (note.authorId !== ownerId || !note.isEncrypted) return
+      const time =
+        note.createdAt === null || note.createdAt === undefined
+          ? NaN
+          : new Date(note.createdAt).getTime()
+      const known = Number.isFinite(time) ? String(time) : ''
+      if (!targets.has(note.id) || targets.get(note.id) === '')
+        targets.set(note.id, known)
+    }
+    for (const note of notes) add(note)
+    for (const note of search.notes) add(note)
+    return [...targets.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([id, time]) => `${id}=${time}`)
+      .join('|')
+  }, [notes, ownerId, search.notes])
+  const decrypted = useEncryptedTitles({
+    ownerId,
+    activeVaultId,
+    vaultUnlocked,
+    encryptedIdsKey,
+    browserWorkOnly,
+  })
+  useEffect(() => {
+    const refreshRecovery = () => setRecoveryRefresh((value) => value + 1)
+    window.addEventListener('encrypted-notes-changed', refreshRecovery)
+    window.addEventListener('note-recovery-changed', refreshRecovery)
+    const unsubscribe = subscribeEncryptedRecoveryChanges(refreshRecovery)
+    return () => {
+      window.removeEventListener('encrypted-notes-changed', refreshRecovery)
+      window.removeEventListener('note-recovery-changed', refreshRecovery)
+      unsubscribe()
+    }
+  }, [])
+  const [unsavedEncrypted, setUnsavedEncrypted] = useState<{
+    ids: Set<string>
+    truncated: boolean
+  }>(() => ({ids: new Set(), truncated: false}))
+  useEffect(() => {
+    if (browserWorkOnly) return
+    let active = true
+    void listUnsavedEncryptedNoteIds(ownerId).then(
+      ({ids, truncated}) => {
+        if (active) setUnsavedEncrypted({ids: new Set(ids), truncated})
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [browserWorkOnly, ownerId, recoveryRefresh])
   const listQuery = searching ? search.query : query
   const listSettled = searching
     ? search.pagesSettled
@@ -251,6 +328,14 @@ export default function NotesCollection({
     setOrdering({ownerId, ids: ordered})
   }
   const ids = ordered.filter((id) => present.has(id))
+  const encryptedIds = new Set(
+    ids.filter((id) => {
+      const saved = server.get(id)
+      const record = local.get(id)?.[0]
+      return Boolean(saved?.isEncrypted ?? record?.baseline.isEncrypted)
+    }),
+  )
+  const encryptedFilter = !browserWorkOnly && encryptedIds.size > 0
   const reviewIds = ids.filter((id) => {
     const rows = local.get(id) ?? []
     return (
@@ -262,14 +347,17 @@ export default function NotesCollection({
     !browserWorkOnly && reviewIds.length > 0 && reviewIds.length < ids.length
   const filtered = browserWorkOnly
     ? ids.filter((id) => local.has(id))
-    : hasFilters && filter === 'review'
-      ? reviewIds
-      : ids
+    : encryptedOnly
+      ? ids.filter((id) => encryptedIds.has(id))
+      : hasFilters && filter === 'review'
+        ? reviewIds
+        : ids
   const displayed = searching
     ? filtered.filter((id) => matches.has(id))
     : filtered
   const searchEmpty = searching && !searchFailure && displayed.length === 0
   if (!hasFilters && filter !== 'all') setFilter('all')
+  if (!encryptedFilter && encryptedOnly) setEncryptedOnly(false)
   const layoutKey = displayed.join('|')
   const [settledLayout, setSettledLayout] = useState(layoutKey)
   const layoutChanged = settledLayout !== layoutKey
@@ -406,7 +494,22 @@ export default function NotesCollection({
         : saved
     // Multiple new-note versions have no server preview. Keep their common
     // identity and open a chooser rather than selecting a version by time.
-    const data = preview ?? {id, title: null, content: null, theme: null}
+    const decryptedTitle =
+      vaultUnlocked &&
+      decrypted?.ownerId === ownerId &&
+      decrypted.vaultId === activeVaultId &&
+      preview?.isEncrypted
+        ? decrypted.titles[id]
+        : undefined
+    const data =
+      decryptedTitle !== undefined
+        ? {
+            ...(preview ?? {id, title: null, content: null, theme: null}),
+            title: decryptedTitle,
+            content: null,
+            isEncrypted: false,
+          }
+        : (preview ?? {id, title: null, content: null, theme: null})
     const href = browserWorkOnly
       ? withBrowserWorkReturn(
           savedIdentity
@@ -430,6 +533,7 @@ export default function NotesCollection({
         <>
           <NoteTiny
             data={data}
+            encrypted={decryptedTitle !== undefined}
             snippet={searching ? matches.get(id) : undefined}
             onOpen={(anchor) => {
               restored.current = false
@@ -445,7 +549,11 @@ export default function NotesCollection({
             }}
             href={href}
             localOnly={!savedIdentity || unavailable}
-            pendingWork={copies.length > 0}
+            pendingWork={
+              copies.length > 0 ||
+              unsavedEncrypted.ids.has(id) ||
+              (Boolean(preview?.isEncrypted) && unsavedEncrypted.truncated)
+            }
             notice={unavailable ? t('draftOriginalUnavailable') : undefined}
             actions={
               !savedIdentity && groups.length === 1
@@ -504,17 +612,22 @@ export default function NotesCollection({
               <CollectionTitle title={t('browserWorkTitle')} />
             </>
           )}
-          {hasFilters && (
+          {(hasFilters || encryptedFilter) && (
             <div
               role="group"
               aria-label={t('filterNotes')}
               className="flex flex-wrap items-center gap-2 py-1"
             >
               <Button
-                variant={filter === 'all' ? 'secondary' : 'ghost'}
+                variant={
+                  filter === 'all' && !encryptedOnly ? 'secondary' : 'ghost'
+                }
                 size="sm"
-                aria-pressed={filter === 'all'}
-                onClick={() => setFilter('all')}
+                aria-pressed={filter === 'all' && !encryptedOnly}
+                onClick={() => {
+                  setFilter('all')
+                  setEncryptedOnly(false)
+                }}
               >
                 {t('allNotesFilter')}
               </Button>
@@ -523,10 +636,32 @@ export default function NotesCollection({
                   variant={filter === 'review' ? 'secondary' : 'ghost'}
                   size="sm"
                   aria-pressed={filter === 'review'}
-                  onClick={() => setFilter('review')}
+                  onClick={() => {
+                    setFilter('review')
+                    setEncryptedOnly(false)
+                  }}
                 >
                   {t('needsReviewFilter')}{' '}
                   <span className="tabular-nums">{reviewIds.length}</span>
+                </Button>
+              )}
+              {encryptedFilter && (
+                <Button
+                  variant={encryptedOnly ? 'secondary' : 'ghost'}
+                  size="sm"
+                  aria-pressed={encryptedOnly}
+                  onClick={() => {
+                    const next = !encryptedOnly
+                    setEncryptedOnly(next)
+                    if (next) {
+                      setFilter('all')
+                      if (collection.search)
+                        setCollection((state) => ({...state, search: ''}))
+                    }
+                  }}
+                >
+                  {collectionText('encrypted')}{' '}
+                  <span className="tabular-nums">{encryptedIds.size}</span>
                 </Button>
               )}
             </div>
@@ -535,9 +670,10 @@ export default function NotesCollection({
             <div ref={searchField} className="note-search-slot">
               <NoteSearchControls
                 value={collection.search}
-                onChange={(value) =>
+                onChange={(value) => {
                   setCollection((state) => ({...state, search: value}))
-                }
+                  if (value) setEncryptedOnly(false)
+                }}
                 onCompositionChange={setComposing}
                 pending={searchPending && !search.error}
                 fetching={search.fetching && !search.error}
@@ -556,6 +692,9 @@ export default function NotesCollection({
           </div>
         )}
       </div>
+      {!browserWorkOnly && (encryptionVisible || encryptedFilter) && (
+        <p className="text-ink-muted mb-4 text-xs">{searchText('scope')}</p>
+      )}
       {search.active && searchFailure && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <p role="alert" className="text-destructive text-sm">
