@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec next typegen
+      - run: pnpm lint
+      - run: pnpm test:notes:encryption
+      - run: pnpm test:notes:sync
+      - run: node --conditions=react-server --import tsx --test scripts/note-search-client.test.ts scripts/note-mutation.test.ts scripts/note-cleanup.test.ts scripts/account-policy.test.ts
+        env:
+          AUTH_SECRET: ci-placeholder-secret-that-protects-nothing
+
+  encryption-server:
+    name: Encryption Server Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/run-note-encryption-server-tests.mjs
+      - run: node scripts/run-note-search-tests.mjs
+
+  database-and-http:
+    name: Build & HTTP Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eton_http_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # Placeholders only: scripts/fake-google.mjs answers for Google.
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/eton_http_test
+      POSTGRES_URL_NON_POOLING: postgres://postgres:postgres@127.0.0.1:5432/eton_http_test
+      NOTES_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/eton_notes_test
+      AUTH_SECRET: ci-placeholder-secret-that-protects-nothing
+      AUTH_URL: http://localhost:3002
+      AUTH_TRUST_HOST: true
+      GOOGLE_CLIENT_ID: ci-placeholder
+      GOOGLE_CLIENT_SECRET: ci-placeholder
+      NOTE_ENCRYPTION_ENROLLMENT_ENABLED: true
+      NOTE_ENCRYPTION_CREATION_ENABLED: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: psql "$DATABASE_URL" -c 'CREATE DATABASE eton_notes_test'
+      - run: pnpm exec drizzle-kit migrate
+      - name: Production build (without database access)
+        env:
+          # A placeholder: the build reads it but never connects.
+          DATABASE_URL: postgres://placeholder:placeholder@127.0.0.1:1/placeholder
+        run: pnpm build
+      - run: pnpm test:notes:cleanup:http
+      - name: Start the production servers
+        run: |
+          node --import ./scripts/fake-google.mjs node_modules/next/dist/bin/next start -p 3002 > server.log 2>&1 &
+          NOTE_ENCRYPTION_ENROLLMENT_ENABLED=false NOTE_ENCRYPTION_CREATION_ENABLED=false AUTH_URL=http://localhost:3003 node --import ./scripts/fake-google.mjs node_modules/next/dist/bin/next start -p 3003 > server-closed.log 2>&1 &
+          timeout 60 bash -c 'until curl -sf -o /dev/null http://localhost:3002/en && curl -sf -o /dev/null http://localhost:3003/en; do sleep 1; done'
+      - run: pnpm test:account:http
+        env:
+          ACCOUNT_TEST_ORIGIN: http://localhost:3002
+      - run: node --conditions=react-server --import tsx --test scripts/note-vault-reauth-http.test.ts
+        env:
+          VAULT_TEST_ORIGIN: http://localhost:3002
+      - run: node --conditions=react-server --import tsx --test scripts/note-encryption-account-http.test.ts
+        env:
+          NOTES_TEST_ORIGIN: http://localhost:3002
+      - run: node --conditions=react-server --import tsx --test scripts/note-encryption-closed-flags-http.test.ts
+        env:
+          NOTES_CLOSED_ORIGIN: http://localhost:3003
+      - run: pnpm test:notes:autosave:http
+        env:
+          NOTES_TEST_ORIGIN: http://localhost:3002
+      - if: failure()
+        run: cat server.log server-closed.log || true
+
+  browser-smoke:
+    name: Browser Smoke (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eton_smoke_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # Placeholders only: scripts/fake-google.mjs answers for Google.
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/eton_smoke_test
+      POSTGRES_URL_NON_POOLING: postgres://postgres:postgres@127.0.0.1:5432/eton_smoke_test
+      AUTH_SECRET: ci-placeholder-secret-that-protects-nothing
+      AUTH_TRUST_HOST: true
+      GOOGLE_CLIENT_ID: ci-placeholder
+      GOOGLE_CLIENT_SECRET: ci-placeholder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium for Playwright
+        run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec drizzle-kit migrate
+      - name: Production build (without database access)
+        env:
+          # A placeholder: the build reads it but never connects.
+          DATABASE_URL: postgres://placeholder:placeholder@127.0.0.1:1/placeholder
+        run: pnpm build
+      - name: Start the production servers
+        run: |
+          AUTH_URL=http://localhost:3141 NOTE_ENCRYPTION_ENROLLMENT_ENABLED=true NOTE_ENCRYPTION_CREATION_ENABLED=true node --import ./scripts/fake-google.mjs node_modules/next/dist/bin/next start -p 3141 > server-3141.log 2>&1 &
+          AUTH_URL=http://localhost:3142 NOTE_ENCRYPTION_ENROLLMENT_ENABLED=true NOTE_ENCRYPTION_CREATION_ENABLED=false node --import ./scripts/fake-google.mjs node_modules/next/dist/bin/next start -p 3142 > server-3142.log 2>&1 &
+          AUTH_URL=http://localhost:3143 NOTE_ENCRYPTION_ENROLLMENT_ENABLED=false NOTE_ENCRYPTION_CREATION_ENABLED=false node --import ./scripts/fake-google.mjs node_modules/next/dist/bin/next start -p 3143 > server-3143.log 2>&1 &
+          timeout 60 bash -c 'until curl -sf -o /dev/null http://localhost:3141/en && curl -sf -o /dev/null http://localhost:3142/en && curl -sf -o /dev/null http://localhost:3143/en; do sleep 1; done'
+      - name: Run E2EE and account-lifecycle smoke tests
+        env:
+          NOTES_FAKE_GOOGLE: '1'
+          NOTES_TEST_ORIGIN: http://localhost:3141
+          NOTES_CLOSED_CREATION_ORIGIN: http://localhost:3142
+          NOTES_CLOSED_ENROLLMENT_ORIGIN: http://localhost:3143
+        run: pnpm exec playwright test scripts/browser/note-encryption.spec.ts scripts/browser/note-vault-replacement.spec.ts scripts/browser/note-vault-verification.spec.ts scripts/browser/note-account-lifecycle.spec.ts --workers=2
+      - if: failure()
+        run: cat server-3141.log server-3142.log server-3143.log || true
