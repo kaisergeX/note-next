@@ -1,0 +1,1 @@
+CREATE INDEX "notes_vault_owner_idx" ON "notes" ("vault_id","author_id") WHERE "vault_id" IS NOT NULL;

@@ -8,3 +8,6 @@
 *.css text eol=lf
 *.html text eol=lf
 *.md  text eol=lf
+
+# Collapse generated Drizzle snapshots in diffs
+drizzle/**/snapshot.json linguist-generated=true

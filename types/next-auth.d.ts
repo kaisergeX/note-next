@@ -11,6 +11,7 @@ declare module 'next-auth' {
     user: User
     error?: AuthServerError
     accountDeleteVerifiedAt?: number
+    vaultSetupVerifiedAt?: number
   }
 
   /**
@@ -28,6 +29,7 @@ declare module 'next-auth/jwt' {
   interface JWT extends DefaultJWT {
     userId?: string
     accountDeleteVerifiedAt?: number
+    vaultSetupVerifiedAt?: number
     role: Role
     error?: AuthServerError
   }

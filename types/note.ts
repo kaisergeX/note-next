@@ -33,6 +33,7 @@ export type NoteStoreState = {
       | 'unavailable'
       | 'unauthenticated'
       | 'invalid_input'
+      | 'reload_required'
       | 'account_changed'
     localGeneration?: number
     storageFailed?: boolean
