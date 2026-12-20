@@ -2,7 +2,7 @@
 
 import {type RefObject} from 'react'
 import {useTranslations} from 'next-intl'
-import {IconEye, IconEyeOff} from '@tabler/icons-react'
+import {IconCheck, IconCopy, IconEye, IconEyeOff} from '@tabler/icons-react'
 import {cn} from 'cn'
 import Button from '~/components/ui/button'
 import type {SignedReplacement} from '~/lib/notes/encryption/authorization'
@@ -95,6 +95,7 @@ type DraftProps = {
   active: boolean
   phrase: string
   phraseReveal: boolean
+  copy: {failed: boolean} | null
   replacementEntry: string
   replacementReveal: boolean
   replacementClearedReason: 'hidden' | 'locked' | 'closed' | null
@@ -103,6 +104,7 @@ type DraftProps = {
   confirmButtonRef: RefObject<HTMLButtonElement | null>
   cancelDraftButtonRef: RefObject<HTMLButtonElement | null>
   onTogglePhraseReveal: () => void
+  onCopyPhrase: () => void
   onReplacementEntryChange: (value: string) => void
   onToggleReplacementReveal: () => void
   onConfirm: () => void
@@ -114,6 +116,7 @@ export function VaultReplacementDraft({
   active,
   phrase,
   phraseReveal,
+  copy,
   replacementEntry,
   replacementReveal,
   replacementClearedReason,
@@ -122,12 +125,14 @@ export function VaultReplacementDraft({
   confirmButtonRef,
   cancelDraftButtonRef,
   onTogglePhraseReveal,
+  onCopyPhrase,
   onReplacementEntryChange,
   onToggleReplacementReveal,
   onConfirm,
   onCancel,
 }: DraftProps) {
   const t = useTranslations('note.vault')
+  const copied = copy && !copy.failed
   return (
     <div className="border-hairline space-y-3 rounded-lg border p-4">
       {draft.passkeyExpired ? (
@@ -158,37 +163,66 @@ export function VaultReplacementDraft({
         <p className="text-ink-muted text-sm">{t('replacementConfirmHelp')}</p>
       )}
       {active && phrase ? (
-        <div className="flex items-center gap-2">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <p
+              className={cn(
+                'min-w-0 flex-1 font-mono text-sm wrap-anywhere',
+                phraseReveal ? 'select-all' : 'blur-xs select-none',
+              )}
+            >
+              {phraseReveal ? (
+                phrase
+              ) : (
+                <>
+                  <span className="sr-only">{t('phraseHidden')}</span>
+                  <span aria-hidden="true">{phrase.replace(/[^ ]/g, 'x')}</span>
+                </>
+              )}
+            </p>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="ghost"
+                iconOnly
+                size="sm"
+                pressMotion={false}
+                aria-label={t(phraseReveal ? 'hidePhrase' : 'showPhrase')}
+                title={t(phraseReveal ? 'hidePhrase' : 'showPhrase')}
+                onClick={onTogglePhraseReveal}
+              >
+                {phraseReveal ? (
+                  <IconEyeOff size={18} aria-hidden />
+                ) : (
+                  <IconEye size={18} aria-hidden />
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                iconOnly
+                size="sm"
+                pressMotion={false}
+                aria-label={t('copyPhrase')}
+                title={t(copied ? 'copyPhraseSuccess' : 'copyPhrase')}
+                onClick={onCopyPhrase}
+              >
+                {copied ? (
+                  <IconCheck size={18} aria-hidden />
+                ) : (
+                  <IconCopy size={18} aria-hidden />
+                )}
+              </Button>
+            </div>
+          </div>
           <p
-            className={cn(
-              'min-w-0 flex-1 font-mono text-sm wrap-anywhere',
-              phraseReveal ? 'select-all' : 'blur-xs select-none',
-            )}
+            role="status"
+            className={copy?.failed ? 'text-ink-muted text-xs' : 'sr-only'}
           >
-            {phraseReveal ? (
-              phrase
-            ) : (
-              <>
-                <span className="sr-only">{t('phraseHidden')}</span>
-                <span aria-hidden="true">{phrase.replace(/[^ ]/g, 'x')}</span>
-              </>
-            )}
+            {copied
+              ? t('copyPhraseSuccess')
+              : copy
+                ? t('copyPhraseFailed')
+                : null}
           </p>
-          <Button
-            variant="ghost"
-            iconOnly
-            size="sm"
-            pressMotion={false}
-            aria-label={t(phraseReveal ? 'hidePhrase' : 'showPhrase')}
-            title={t(phraseReveal ? 'hidePhrase' : 'showPhrase')}
-            onClick={onTogglePhraseReveal}
-          >
-            {phraseReveal ? (
-              <IconEyeOff size={18} aria-hidden />
-            ) : (
-              <IconEye size={18} aria-hidden />
-            )}
-          </Button>
         </div>
       ) : null}
       {draft.primaryWrapper.purpose !== 'passkey' ? (
@@ -246,6 +280,7 @@ type ContentProps = PendingProps & {
   passkeysUnavailableOnServer: boolean
   phrase: string
   phraseReveal: boolean
+  copy: {failed: boolean} | null
   replacementEntry: string
   replacementReveal: boolean
   replacementClearedReason: 'hidden' | 'locked' | 'closed' | null
@@ -258,6 +293,7 @@ type ContentProps = PendingProps & {
   onEntryChange: (value: string) => void
   onToggleReveal: () => void
   onTogglePhraseReveal: () => void
+  onCopyPhrase: () => void
   onReplacementEntryChange: (value: string) => void
   onToggleReplacementReveal: () => void
   onBeginReplacement: (
@@ -289,6 +325,7 @@ export default function VaultReplacementContent({
   passkeysUnavailableOnServer,
   phrase,
   phraseReveal,
+  copy,
   replacementEntry,
   replacementReveal,
   replacementClearedReason,
@@ -301,6 +338,7 @@ export default function VaultReplacementContent({
   onEntryChange,
   onToggleReveal,
   onTogglePhraseReveal,
+  onCopyPhrase,
   onReplacementEntryChange,
   onToggleReplacementReveal,
   onBeginReplacement,
@@ -328,6 +366,7 @@ export default function VaultReplacementContent({
           active={active}
           phrase={phrase}
           phraseReveal={phraseReveal}
+          copy={copy}
           replacementEntry={replacementEntry}
           replacementReveal={replacementReveal}
           replacementClearedReason={replacementClearedReason}
@@ -336,6 +375,7 @@ export default function VaultReplacementContent({
           confirmButtonRef={confirmButtonRef}
           cancelDraftButtonRef={cancelDraftButtonRef}
           onTogglePhraseReveal={onTogglePhraseReveal}
+          onCopyPhrase={onCopyPhrase}
           onReplacementEntryChange={onReplacementEntryChange}
           onToggleReplacementReveal={onToggleReplacementReveal}
           onConfirm={onConfirmDraft}

@@ -526,6 +526,8 @@ export const VaultControls = forwardRef<
   const sharedDraftProps = {
     phrase: secrets.phrase,
     phraseReveal: secrets.phraseReveal,
+    copy:
+      secrets.copy?.secret === 'phrase' ? {failed: secrets.copy.failed} : null,
     replacementEntry: secrets.replacementEntry,
     replacementReveal: secrets.replacementReveal,
     replacementClearedReason: secrets.replacementClearedReason,
@@ -533,6 +535,7 @@ export const VaultControls = forwardRef<
     confirmButtonRef: focus.refs.confirmButton,
     cancelDraftButtonRef: focus.refs.cancelDraftButton,
     onTogglePhraseReveal: () => secrets.setPhraseReveal(!secrets.phraseReveal),
+    onCopyPhrase: () => void secrets.copySecret('phrase'),
     onReplacementEntryChange: secrets.setReplacementEntry,
     onToggleReplacementReveal: () =>
       secrets.setReplacementReveal(!secrets.replacementReveal),

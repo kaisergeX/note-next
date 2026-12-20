@@ -394,6 +394,8 @@ export async function runBeginReplacementDraft({
     secrets.setReplacementReveal(false)
     secrets.setPhraseReveal(true)
     secrets.setReplacementClearedReason(null)
+    secrets.clearCopyTimer()
+    secrets.setCopy(null)
     secrets.saveReplacementDraft(created.candidate)
     secrets.setPhrase(created.passphrase)
     secrets.setEntry('')
@@ -595,6 +597,8 @@ export function useVaultSecrets({
   }
 
   function clearSecretsOnDialogClose() {
+    clearCopyTimer()
+    setCopy(null)
     clearCredentialFields()
     if (
       activeReplacementDraft &&
@@ -640,6 +644,8 @@ export function useVaultSecrets({
   }
 
   function clearDraftSecrets(reason: ReplacementClearedReason = null) {
+    clearCopyTimer()
+    setCopy(null)
     saveReplacementDraft(null)
     setReplacementClearedReason(reason)
     setPhrase('')
@@ -775,7 +781,7 @@ export function useVaultSecrets({
     }
     function clearSecrets(keepSetupKeys = false) {
       callbacksRef.current.onClearFocus()
-      if (copyTimer.current) clearTimeout(copyTimer.current)
+      clearCopyTimer()
       if (!keepSetupKeys) {
         setPhrase('')
         setKit('')

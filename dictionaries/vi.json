@@ -619,6 +619,7 @@
       "passkeyPending": "Thiết lập passkey cần xác minh hỗ trợ PRF trên trình duyệt và thiết bị xác thực. Passkey đồng bộ phụ thuộc nhà cung cấp; passkey gắn thiết bị chỉ ở thiết bị xác thực đó. Có thể dùng cụm mật khẩu được tạo để thay thế.",
       "passkeyUnavailable": "Thiết bị này không hỗ trợ mở khóa bằng passkey. Hãy dùng cụm mật khẩu, hoặc thử khóa bảo mật.",
       "passkeyNotConfigured": "Dịch vụ này chưa cấu hình mở khóa bằng passkey. Hãy dùng cụm mật khẩu.",
+      "passkeyUnlockUnavailable": "Passkey này không còn khả dụng trên máy chủ. Hãy mở khóa bằng khóa khôi phục rồi đổi phương thức mở khóa.",
       "setupPasskeyExpired": "Lần đăng ký passkey này đã hết hạn. Hãy thiết lập lại bằng passkey mới hoặc cụm mật khẩu được tạo tự động.",
       "replacementPasskeyExpired": "Lần đăng ký passkey thay thế đã hết hạn. Hãy bỏ yêu cầu đã lưu rồi bắt đầu lại.",
       "replacementDraftExpired": "Lần đăng ký passkey thay thế đã hết hạn. Hãy hủy thay đổi này rồi bắt đầu lại.",

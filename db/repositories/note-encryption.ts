@@ -74,6 +74,7 @@ export const encryptedWriteSchema = z
 const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
   const aa = Object.keys(a).sort(),
     bb = Object.keys(b).sort()
   return (

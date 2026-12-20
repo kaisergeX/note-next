@@ -341,3 +341,52 @@ test('ceremony sends expected owner header and maps 409/account_changed to Encry
     restore()
   }
 })
+
+test('enrollPasskey succeeds when response.getTransports is undefined', async () => {
+  const prf = new Uint8Array(32).fill(11)
+  const restore = mockBrowser(prf)
+  const originalCreate = navigator.credentials.create.bind(
+    navigator.credentials,
+  )
+  navigator.credentials.create = async (options) => {
+    const credential = (await originalCreate(options)) as unknown as {
+      response: Record<string, unknown>
+    }
+    delete credential.response.getTransports
+    return credential as unknown as Credential
+  }
+  const seenTransports: unknown[] = []
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = (async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      operation: string
+      response?: {response?: {transports?: unknown}}
+    }
+    if (body.operation === 'register-verify') {
+      seenTransports.push(body.response?.response?.transports)
+      return json({status: 'success', credentialId})
+    }
+    if (body.operation === 'assertion-verify') {
+      return json({status: 'success'})
+    }
+    return okOptions(body.operation)
+  }) as typeof fetch
+  try {
+    const task = startVaultTask(ownerId)
+    try {
+      const result = await enrollPasskey(vaultId, task)
+      try {
+        assert.equal(result.binding[1], credentialId)
+        assert.deepEqual(seenTransports, [[]])
+      } finally {
+        result.output.fill(0)
+      }
+    } finally {
+      prf.fill(0)
+      task.end()
+    }
+  } finally {
+    globalThis.fetch = prevFetch
+    restore()
+  }
+})

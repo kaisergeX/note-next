@@ -619,6 +619,7 @@
       "passkeyPending": "Passkey setup requires verified PRF support on your browser and authenticator. Synced credentials depend on their provider; device-bound credentials stay on their authenticator. Generated passphrases are available as a fallback.",
       "passkeyUnavailable": "Passkey unlock isn’t available on this device. Use a passphrase, or try a security key.",
       "passkeyNotConfigured": "Passkey unlock isn’t configured on this service. Use a passphrase.",
+      "passkeyUnlockUnavailable": "This passkey is no longer available on the server. Unlock with your recovery key, then replace your unlock method.",
       "setupPasskeyExpired": "This passkey registration has expired. Restart setup to use a new passkey or a generated passphrase.",
       "replacementPasskeyExpired": "The replacement passkey registration has expired. Forget this replacement, then start a new one.",
       "replacementDraftExpired": "The replacement passkey registration has expired. Cancel this change, then start a new one.",

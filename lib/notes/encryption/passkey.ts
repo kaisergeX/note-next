@@ -213,7 +213,7 @@ async function registerPasskey(
         response: {
           clientDataJSON: encoded(response.clientDataJSON),
           attestationObject: encoded(response.attestationObject),
-          transports: response.getTransports(),
+          transports: response.getTransports?.() ?? [],
         },
       },
     },

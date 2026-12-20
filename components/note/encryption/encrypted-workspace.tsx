@@ -367,7 +367,14 @@ export default function EncryptedWorkspace({
                 onRefresh={refresh}
               />
             </>
-          ) : null}
+          ) : (
+            <VaultLoadErrorNotice
+              ref={failedNotice}
+              signedOut={signedOut}
+              accountChanged={accountChanged}
+              onRetry={retryLoad}
+            />
+          )}
         </div>
       </VaultDialog>
     )

@@ -193,7 +193,7 @@ export function useEncryptedTitles({
         if (currentCache.titles[id] !== undefined)
           titles[id] = currentCache.titles[id]
       }
-      const publish = (replace = false) => {
+      const publish = (replace = false, patch?: Record<string, string>) => {
         // Hiding runs before this effect's cleanup can clear `active`.
         if (
           !active ||
@@ -202,7 +202,13 @@ export function useEncryptedTitles({
         )
           return
         if (getVaultRoot(ownerId, activeVaultId) !== root) return
-        const next = {...titles}
+        const next = patch ? {...patch} : {...titles}
+        if (!patch) {
+          for (const id of targetIds) {
+            if (currentCache.titles[id] !== undefined)
+              next[id] = currentCache.titles[id]
+          }
+        }
         setDecrypted((previous) => {
           if (
             !replace &&
@@ -282,14 +288,19 @@ export function useEncryptedTitles({
           getVaultRoot(ownerId, activeVaultId) !== root
         )
           return
-        Object.assign(currentCache.titles, openedRows)
-        for (const id of targetIds) {
-          if (currentCache.titles[id] !== undefined)
-            titles[id] = currentCache.titles[id]
+        const pageTitles: Record<string, string> = {}
+        for (const [id, title] of Object.entries(openedRows)) {
+          if (currentCache.titles[id] === undefined) {
+            currentCache.titles[id] = title
+            if (targetIds.has(id)) {
+              titles[id] = title
+              pageTitles[id] = title
+            }
+          }
         }
         // One unreachable target id must not conceal every card for the whole
         // scan, so show the titles this page already opened.
-        publish()
+        if (Object.keys(pageTitles).length) publish(false, pageTitles)
         const next =
           typeof result.nextCursor === 'string' ? result.nextCursor : null
         if (!next) {
@@ -332,7 +343,8 @@ export function useEncryptedTitles({
       // note has no readable header. Do not store those fallbacks in the cache
       // unless the server scan reached the end.
       if (complete || stoppedEarly) {
-        for (const id of targetIds) titles[id] ??= encryptionText('untitled')
+        for (const id of targetIds)
+          titles[id] ??= currentCache.titles[id] ?? encryptionText('untitled')
         publish(true)
       } else publish()
     })().catch(() => {

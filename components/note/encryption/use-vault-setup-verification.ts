@@ -367,6 +367,7 @@ export function handleVaultTaskError({
   t: (
     key:
       | 'failed'
+      | 'passkeyUnlockUnavailable'
       | 'secretRejected'
       | 'setupFailed'
       | 'signInAccountChanged'
@@ -394,6 +395,10 @@ export function handleVaultTaskError({
   }
   if (err instanceof EncryptedAccountChangedError) {
     onError(t('signInAccountChanged'))
+    return
+  }
+  if (err instanceof PasskeyUnavailable && hasVault) {
+    onError(t('passkeyUnlockUnavailable'))
     return
   }
   onError(

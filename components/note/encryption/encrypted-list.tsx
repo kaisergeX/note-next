@@ -723,14 +723,19 @@ export default function EncryptedList({
                       {row.empty ? (
                         <NoteCardEmpty label={tNote('emptyNote')} />
                       ) : (
-                        <NoteCardSummary
-                          title={row.label || null}
-                          content={null}
-                          bodyText={row.bodyText}
-                          theme={row.theme}
-                          plainText
-                          compact={!row.bodyText}
-                        />
+                        <>
+                          <NoteCardSummary
+                            title={row.label || null}
+                            content={null}
+                            bodyText={row.bodyText}
+                            theme={row.theme}
+                            plainText
+                            compact={!row.bodyText}
+                          />
+                          {!row.label && !row.bodyText && (
+                            <hr className="border-hairline my-3" />
+                          )}
+                        </>
                       )}
                     </Button>
                     {versionsFor(id).length > 0 && (

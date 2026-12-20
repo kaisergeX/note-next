@@ -29,6 +29,8 @@ export async function GET(request: NextRequest, context: Context) {
 export async function PUT(request: NextRequest, context: Context) {
   const {id} = await context.params
   return encryptedMutation(request, async (owner, input) => {
+    if (!canonicalIdSchema.safeParse(id).success)
+      return {status: 'invalid_input'}
     const result = await encryptionRepository.write(owner, id, input)
     if (result.status === 'success' && result.note) {
       try {
