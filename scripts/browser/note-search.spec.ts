@@ -380,7 +380,7 @@ test('search and Needs review filter operate together on the displayed version',
   await expect(page.locator('a[data-note-id]')).toHaveCount(1)
 })
 
-test('encrypted title matches never inherit a body from the ordinary card preview', async ({
+test('encrypted notes are absent from ordinary title and body search', async ({
   page,
   noteApp,
   context,
@@ -392,30 +392,45 @@ test('encrypted title matches never inherit a body from the ordinary card previe
   })
   const client = postgres(databaseUrl, {max: 1})
   try {
-    await client`UPDATE notes SET is_encrypted = true, content = 'opaque-encrypted-body' WHERE id = ${note.id} AND author_id = ${noteApp.ownerId}`
+    const [{id: vaultId}] = await client`
+      INSERT INTO note_vaults (id, owner_id, setup_id, last_operation_id, primary_wrapper, recovery_wrapper)
+      VALUES (gen_random_uuid(), ${noteApp.ownerId}, gen_random_uuid(), gen_random_uuid(), '{}', '{}')
+      RETURNING id`
+    const envelope = {
+      salt: 'A'.repeat(43),
+      iv: 'A'.repeat(16),
+      ciphertext: 'A'.repeat(24),
+    }
+    const payload = {
+      version: 1,
+      algorithm: 'AES-256-GCM',
+      vaultId,
+      noteId: note.id,
+      contentId: crypto.randomUUID(),
+      title: envelope,
+      body: envelope,
+    }
+    await client`UPDATE notes SET is_encrypted = true, title = NULL, content = NULL,
+      vault_id = ${vaultId}, encrypted_payload = ${client.json(payload)}
+      WHERE id = ${note.id} AND author_id = ${noteApp.ownerId}`
   } finally {
     await client.end()
   }
-  const response = await context.request.post('/api/note/search', {
-    data: {query: 'encrypted-title-needle', cursor: null},
-  })
-  expect(response.ok()).toBe(true)
-  expect(response.headers()['cache-control']).toBe('private, no-store')
-  const pageData = await response.json()
-  expect(pageData.notes).toHaveLength(1)
-  expect(pageData.notes[0]).toMatchObject({
-    id: note.id,
-    content: null,
-    snippet: '',
-    isEncrypted: true,
-  })
+  for (const query of ['encrypted-title-needle', 'previous-plaintext-secret']) {
+    const response = await context.request.post('/api/note/search', {
+      data: {query, cursor: null},
+    })
+    expect(response.ok()).toBe(true)
+    expect(response.headers()['cache-control']).toBe('private, no-store')
+    expect((await response.json()).notes).toEqual([])
+  }
   await page.goto('/en/eton')
   const input = await openSearch(page)
   await input.fill('encrypted-title-needle')
-  const target = page.locator(`a[data-note-id="${note.id}"]`)
-  await expect(target).toBeVisible()
-  await expect(target).not.toContainText('previous-plaintext-secret')
-  await expect(target).not.toContainText('opaque-encrypted-body')
+  await expect(
+    page.getByRole('status').filter({hasText: 'No matching notes.'}),
+  ).toBeVisible()
+  await expect(page.locator(`a[data-note-id="${note.id}"]`)).toHaveCount(0)
 })
 
 test('Vietnamese search reports no results and clears with localized controls', async ({
@@ -495,6 +510,9 @@ test('an older acknowledged search card cannot survive a later authoritative edi
   await page.goto('/en/eton')
   const input = await openSearch(page)
   await input.fill('older-acknowledgement-needle')
+  await expect(input).toHaveValue('older-acknowledgement-needle')
+  await expect(input).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('a[data-note-id]')).toHaveCount(1)
   const target = page.locator(`a[data-note-id="${targetNote.id}"]`)
   await target.click()
   await body(page).fill('Edited older-acknowledgement-needle')
@@ -520,6 +538,124 @@ test('an older acknowledged search card cannot survive a later authoritative edi
   ).toBeVisible()
   await expect(target).toHaveCount(0)
 })
+
+for (const composing of [false, true]) {
+  test(`native search ${composing ? 'composition' : 'input'} survives a preparing list transition and subsequent input`, async ({
+    page,
+    noteApp,
+  }) => {
+    await page.addInitScript(() => {
+      const native = document.startViewTransition.bind(document)
+      const state = {hold: false, preparing: false, release: () => {}}
+      Object.assign(window, {searchTransition: state})
+      document.startViewTransition = ((options: StartViewTransitionOptions) => {
+        if (!state.hold) return native(options)
+        state.hold = false
+        state.preparing = true
+        const gate = new Promise<void>((resolve) => {
+          state.release = resolve
+        })
+        return native({
+          ...options,
+          update: async () => {
+            await gate
+            await options.update?.()
+          },
+        })
+      }) as typeof document.startViewTransition
+    })
+    await noteApp.create()
+    const requests: string[] = []
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/note/search')
+        requests.push(request.postDataJSON().query)
+    })
+    await page.goto('/en/eton')
+    const input = await openSearch(page)
+    await page.waitForFunction(() => !document.activeViewTransition)
+    const first = composing ? 'á' : 'a'
+    const changed = await noteApp.save(await noteApp.create(), {
+      content: `<p>${first}b</p>`,
+    })
+    await page.evaluate((note) => {
+      const state = (window as unknown as {searchTransition: {hold: boolean}})
+        .searchTransition
+      state.hold = true
+      window.dispatchEvent(new CustomEvent('note-saved', {detail: note}))
+    }, changed)
+    await page.waitForFunction(
+      () =>
+        (window as unknown as {searchTransition: {preparing: boolean}})
+          .searchTransition.preparing,
+    )
+    try {
+      if (composing) await input.dispatchEvent('compositionstart', {data: ''})
+      await page.keyboard.insertText(first)
+    } finally {
+      await page.evaluate(() =>
+        (
+          window as unknown as {searchTransition: {release: () => void}}
+        ).searchTransition.release(),
+      )
+    }
+    await expect(input).toHaveValue(first)
+    if (composing) {
+      // The composition must suppress the 300 ms search debounce until it ends.
+      await page.waitForTimeout(350)
+      expect(requests).toEqual([])
+      await input.dispatchEvent('compositionend', {data: first})
+    }
+    await page.keyboard.insertText('b')
+    await expect(input).toHaveValue(`${first}b`)
+    await expect(input).toHaveAttribute('aria-busy', 'false')
+    await expect(page.locator('a[data-note-id]')).toHaveCount(1)
+  })
+}
+
+for (const entry of ['typing', 'fill', 'insertText'] as const) {
+  test(`immediate search ${entry} and opening a visible card work while results are pending`, async ({
+    page,
+    noteApp,
+  }) => {
+    for (let i = 0; i < 26; i++) await noteApp.create()
+    const note = await noteApp.save(await noteApp.create(), {
+      content: '<p>pending-navigation-needle</p>',
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/api/note/search', async (route) => {
+      await gate
+      await route.continue().catch(() => {}) // A full-page opening may cancel the list request.
+    })
+    try {
+      await page.goto('/en/eton')
+      const requested = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === '/api/note/search',
+      )
+      const input = await openSearch(page)
+      if (entry === 'typing')
+        await page.keyboard.type('pending-navigation-needle')
+      else if (entry === 'fill') await input.fill('pending-navigation-needle')
+      else await page.keyboard.insertText('pending-navigation-needle')
+      await expect(input).toHaveValue('pending-navigation-needle')
+      await requested
+      await expect(input).toHaveAttribute('aria-busy', 'true')
+      await page.locator(`a[data-note-id="${note.id}"]`).click()
+      await expect(body(page)).toHaveText('pending-navigation-needle')
+      release()
+      await page
+        .getByRole('button', {name: 'Save and go back', exact: true})
+        .click()
+      await expect(input).toHaveValue('pending-navigation-needle')
+      await expect(input).toHaveAttribute('aria-busy', 'false')
+      await expect(page.locator('a[data-note-id]')).toHaveCount(1)
+    } finally {
+      release()
+    }
+  })
+}
 
 test('long search results keep card bodies bounded and restore their mounted return target', async ({
   page,

@@ -72,11 +72,34 @@ export const review = (page: Page) =>
     }),
   })
 
+/**
+ * Fails the page's session reads, as offline does, then refocuses it so
+ * NextAuth reports no session. Every other request still reaches the server.
+ */
+export async function loseSession(page: Page) {
+  await page.route('**/api/auth/session', (route) =>
+    route.abort('internetdisconnected'),
+  )
+  const failed = page.waitForEvent('requestfailed', (request) =>
+    request.url().endsWith('/api/auth/session'),
+  )
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event('visibilitychange')),
+  )
+  await failed
+  // The header drops its account menu once the empty session is applied.
+  await expect(
+    page.getByRole('button', {name: 'Open user menu', exact: true}),
+  ).toHaveCount(0)
+}
+
 type NoteApp = {
   ownerId: string
   signIn: (
     account?: 'primary' | 'secondary',
     maxAge?: number,
+    /** When the session verified for vault setup; `null` if it never did. */
+    vaultSetupVerifiedAt?: number | null,
   ) => Promise<string>
   create: () => Promise<Note>
   createMany: (count: number) => Promise<Note[]>
@@ -101,7 +124,11 @@ export const test = base.extend<{noteApp: NoteApp}>({
         .returning()
       ownerIds.push(user.id)
       let secondary: typeof user | undefined
-      const signIn: NoteApp['signIn'] = async (account = 'primary', maxAge) => {
+      const signIn: NoteApp['signIn'] = async (
+        account = 'primary',
+        maxAge,
+        vaultSetupVerifiedAt = Date.now(),
+      ) => {
         if (account === 'secondary' && !secondary) {
           const [created] = await db
             .insert(usersTable)
@@ -123,6 +150,7 @@ export const test = base.extend<{noteApp: NoteApp}>({
             userId: selected.id,
             email: selected.email,
             role: selected.role,
+            ...(vaultSetupVerifiedAt === null ? {} : {vaultSetupVerifiedAt}),
           },
         })
         const cookie = {
@@ -139,22 +167,43 @@ export const test = base.extend<{noteApp: NoteApp}>({
           await expect
             .poll(async () => {
               const response = await context.request.get('/api/auth/session')
-              const id = (await response.json()).user?.id
-              if (id !== selected.id) await context.addCookies([cookie])
-              return id
+              const session = await response.json()
+              const current = [
+                session.user?.id,
+                session.vaultSetupVerifiedAt ?? null,
+              ].join()
+              if (current !== [selected.id, vaultSetupVerifiedAt].join())
+                await context.addCookies([cookie])
+              return current
             })
-            .toBe(selected.id)
+            .toBe([selected.id, vaultSetupVerifiedAt].join())
         }
         return selected.id
       }
       await signIn()
+      // The dev-mode overlay indicator floats over the page and intercepts
+      // clicks near the viewport edges; tests do not need it. Hide it on every
+      // document: each navigation mounts a fresh portal, so a one-shot removal
+      // only covers the blank page this fixture starts on.
+      await page.addInitScript(() => {
+        const hide = () => {
+          const style = document.createElement('style')
+          style.textContent = 'nextjs-portal{display:none!important}'
+          document.head.append(style)
+        }
+        if (document.head) hide()
+        else document.addEventListener('DOMContentLoaded', hide)
+      })
+      await page.evaluate(() =>
+        document.querySelector('nextjs-portal')?.remove(),
+      )
       const session = await context.request.get('/api/auth/session')
       expect(session.ok()).toBe(true)
       // Fail before note mutations if the server points at another DB/secret.
       expect((await session.json()).user?.id).toBe(user.id)
       const send = async (request: SyncRequest) => {
         const response = await context.request.post('/api/note/sync', {
-          headers: {Origin: baseURL!},
+          headers: {Origin: baseURL!, 'x-note-encryption-protocol': '1'},
           data: request,
         })
         expect(response.status()).toBe(200)
