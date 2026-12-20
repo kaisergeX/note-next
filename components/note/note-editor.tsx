@@ -11,6 +11,7 @@ import {
   useEditorState,
   type Editor,
   type FocusPosition,
+  resolveFocusPosition,
 } from '@tiptap/react'
 import type {Node} from '@tiptap/pm/model'
 import StarterKit from '@tiptap/starter-kit'
@@ -34,6 +35,7 @@ type NoteEditorOptions = {
   readOnly?: boolean
   theme?: NoteTheme | null
   editorVersion: number
+  spellCheck?: boolean
 }
 
 const countCache = new WeakMap<Node, {characters: number; words: number}>()
@@ -65,8 +67,34 @@ export function useNoteEditor({
   readOnly = false,
   theme,
   editorVersion,
+  spellCheck,
 }: NoteEditorOptions) {
   const enter = useRef(onPressEnter)
+  const initialFocus = useRef(readOnly ? false : autofocus)
+  const focusedEditor = useRef<Editor | null>(null)
+  const userActed = useRef(false)
+  // Watch from mount, while the note may still be loading, for the user choosing
+  // a control: a press, an activation, or Tab. Focus that a modal dialog moves
+  // on its own as it opens is not a choice. Typing early is not one either.
+  useEffect(() => {
+    if (initialFocus.current === false) return
+    userActed.current = false
+    const listeners = new AbortController()
+    const options = {capture: true, signal: listeners.signal}
+    const act = () => {
+      userActed.current = true
+    }
+    window.addEventListener('pointerdown', act, options)
+    window.addEventListener('click', act, options)
+    window.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key === 'Tab') act()
+      },
+      options,
+    )
+    return () => listeners.abort()
+  }, [])
   useLayoutEffect(() => {
     enter.current = onPressEnter
   }, [onPressEnter])
@@ -99,23 +127,77 @@ export function useNoteEditor({
       attributes: {
         class: cn(
           'prose max-w-none focus:outline-none',
-          theme ? `prose-${theme}` : 'prose-appearance',
+          theme && theme !== 'encrypted'
+            ? `prose-${theme}`
+            : 'prose-appearance',
           editorClassName,
         ),
         role: 'textbox',
         'aria-label': ariaLabel,
         'aria-multiline': String(!onPressEnter),
-        'aria-readonly': String(readOnly),
+        // A loading editor refuses input too.
+        'aria-readonly': String(pending || readOnly),
+        ...(spellCheck === undefined ? {} : {spellcheck: String(spellCheck)}),
       },
     },
     content: initialValue || '',
     onUpdate: ({editor}) => onChange(editor.isEmpty ? '' : editor.getHTML()),
     onFocus,
     editable: !pending && !readOnly,
-    autofocus: readOnly ? false : autofocus,
+    autofocus: false,
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
   })
+
+  useEffect(() => {
+    const position = initialFocus.current
+    if (
+      !editor ||
+      pending ||
+      readOnly ||
+      position === false ||
+      position === null ||
+      focusedEditor.current === editor
+    )
+      return
+    let observer: ResizeObserver | undefined
+    const focusWhenRendered = () => {
+      if (editor.isDestroyed || !editor.isEditable) return
+      // A dialog can open after this frame, and nothing inside a closed one can
+      // take focus. Wait for the editor to get a box; opening the dialog would
+      // otherwise leave focus on its first control.
+      if (!editor.view.dom.getClientRects().length) {
+        if (!observer) {
+          observer = new ResizeObserver(focusWhenRendered)
+          observer.observe(editor.view.dom)
+        }
+        return
+      }
+      observer?.disconnect()
+      focusedEditor.current = editor
+      const active = document.activeElement
+      // Decide and focus in the same callback. Tiptap's focus command queues
+      // another frame, which can take focus back after the user chooses a field.
+      // Another field may also hold focus from before this editor mounted.
+      if (
+        userActed.current ||
+        (active !== editor.view.dom &&
+          active?.matches('input, textarea, select, [contenteditable="true"]'))
+      )
+        return
+      const selection = resolveFocusPosition(editor.state.doc, position)
+      if (selection)
+        editor.view.dispatch(
+          editor.state.tr.setSelection(selection).scrollIntoView(),
+        )
+      editor.view.focus()
+    }
+    const frame = requestAnimationFrame(focusWhenRendered)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer?.disconnect()
+    }
+  }, [editor, pending, readOnly])
 
   useEffect(() => {
     if (

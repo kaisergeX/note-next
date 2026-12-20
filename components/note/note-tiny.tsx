@@ -1,6 +1,6 @@
 'use client'
 
-import {IconDotsVertical, IconTrash} from '@tabler/icons-react'
+import {IconDotsVertical, IconLock, IconTrash} from '@tabler/icons-react'
 import {cn} from 'cn'
 import {useTranslations} from 'next-intl'
 import {Link, useRouter} from '~/i18n/navigation'
@@ -24,6 +24,7 @@ type NoteProps = {
   data: Pick<Note, 'id' | 'title' | 'content' | 'theme'> & {
     isEncrypted?: boolean
   }
+  encrypted?: boolean
   snippet?: string
   href?: string
   status?: ReactNode
@@ -36,6 +37,7 @@ type NoteProps = {
 
 export default function NoteTiny({
   data,
+  encrypted,
   href,
   status,
   notice,
@@ -68,6 +70,8 @@ export default function NoteTiny({
         return
       }
       window.dispatchEvent(new CustomEvent('note-saved', {detail: result.note}))
+      if (data.isEncrypted || encrypted)
+        window.dispatchEvent(new Event('encrypted-notes-changed'))
     })
   }
 
@@ -105,33 +109,53 @@ export default function NoteTiny({
             !e.altKey
           )
             onOpen?.(e.currentTarget)
+          // The encrypted editor takes focus only for a keyboard open, which
+          // the route has to carry.
+          const focus = e.detail === 0 && (data.isEncrypted || encrypted)
+          const mobile = isMobileNoteView()
           if (
             !e.defaultPrevented &&
             !e.metaKey &&
             !e.ctrlKey &&
             !e.shiftKey &&
             !e.altKey &&
-            isMobileNoteView() &&
+            (mobile || focus) &&
             !href
           ) {
             e.preventDefault()
-            router.push(`/full/eton/${noteId}`)
+            router.push(
+              `${mobile ? '/full' : ''}/eton/${noteId}${focus ? '?focus=1' : ''}`,
+            )
           }
         }}
       >
-        {meaningfulContent(data) || Boolean(snippet) ? (
-          <NoteCardSummary
-            title={title}
-            content={
-              data.isEncrypted
-                ? null
-                : (content?.slice(0, NOTE_PREVIEW_LENGTH) ?? null)
-            }
-            bodyText={data.isEncrypted ? '' : snippet}
-            theme={theme}
-          />
+        {data.isEncrypted ? (
+          <p className="flex items-center gap-2 font-serif">
+            <IconLock size={16} aria-hidden />
+            {t('encryption.lockedNote')}
+          </p>
         ) : (
-          <NoteCardEmpty label={t('emptyNote')} />
+          <div className={encrypted ? 'flex items-start gap-2' : undefined}>
+            <div className={encrypted ? 'min-w-0 flex-1' : undefined}>
+              {meaningfulContent(data) || Boolean(snippet) ? (
+                <NoteCardSummary
+                  title={title}
+                  content={content?.slice(0, NOTE_PREVIEW_LENGTH) ?? null}
+                  bodyText={snippet}
+                  theme={theme}
+                />
+              ) : (
+                <NoteCardEmpty label={t('emptyNote')} />
+              )}
+            </div>
+            {encrypted && (
+              <IconLock
+                size={14}
+                aria-hidden
+                className="text-ink-muted mt-1 shrink-0"
+              />
+            )}
+          </div>
         )}
       </Link>
 
@@ -143,7 +167,13 @@ export default function NoteTiny({
       )}
       {confirmTrash && (
         <div className="bg-paper-raised text-ink border-hairline border-t p-3 text-sm">
-          <p>{t('recovery.trashWithLocal')}</p>
+          <p>
+            {t(
+              data.isEncrypted || encrypted
+                ? 'encryption.trashWithLocal'
+                : 'recovery.trashWithLocal',
+            )}
+          </p>
           <Button
             variant="danger"
             size="sm"
@@ -168,6 +198,7 @@ export default function NoteTiny({
             : !localOnly && (
                 <MenuCustom
                   ariaLabel={t('accessibility.moreActions')}
+                  triggerTitle={t('accessibility.moreActions')}
                   className={buttonClass({
                     variant: 'ghost',
                     size: 'sm',

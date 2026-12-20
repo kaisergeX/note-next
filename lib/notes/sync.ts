@@ -20,6 +20,10 @@ export function meaningfulContent(note: Partial<Note>) {
   )
 }
 
+/** Wait before retrying a save that has now failed `failures` times running. */
+export const retryDelay = (failures: number) =>
+  Math.max(10000, Math.min(60000, 2000 * 2 ** failures) + Math.random() * 1000)
+
 export function reconcile(
   base: Partial<Note>,
   local: NoteSnapshot,
@@ -55,5 +59,6 @@ export type SyncResult =
         | 'invalid_input'
         | 'unauthenticated'
         | 'account_changed'
+        | 'reload_required'
         | 'retryable_error'
     }

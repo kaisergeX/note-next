@@ -49,6 +49,7 @@ function NoteDialogSurface({
         document.activeViewTransition?.skipTransition()
     }
     dialog?.addEventListener('beforetoggle', beforeToggle)
+    if (dialog) dialog.tabIndex = -1
     // Cached routes disconnect effects without removing their DOM. Close before
     // the browser drops the top layer so the dialog can become modal again.
     return () => {
@@ -75,6 +76,9 @@ function NoteDialogSurface({
           '[data-editor-toolbar] button:not(:disabled)',
         )
         ?.focus()
+    // showModal() focused Close, where a repeated Space or Enter would close the
+    // note before the editor can take focus. Tab still reaches Close first.
+    else dialogRef.current?.focus()
     previousPanel.current = Boolean(focusId)
   }, [open, focusId])
 
@@ -82,7 +86,7 @@ function NoteDialogSurface({
     <Dialog
       ref={dialogRef}
       className={cn(
-        'backdrop:bg-paper/50 backdrop:backdrop-blur',
+        'backdrop:bg-paper/50 backdrop:backdrop-blur focus-visible:outline-none',
         panel
           ? cn(
               'bg-paper-raised text-ink border-hairline shadow-sheet m-auto h-dvh max-h-dvh w-dvw max-w-none flex-col overflow-hidden rounded-none border-0 p-0 open:flex sm:rounded-lg sm:border',

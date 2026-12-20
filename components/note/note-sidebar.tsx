@@ -2,6 +2,7 @@
 
 import {
   IconHistory,
+  IconLock,
   IconNotebook,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
@@ -17,11 +18,13 @@ export default function NoteSidebar({
   currentHref,
   expanded,
   onToggle,
+  showEncryption,
 }: {
   children: ReactNode
-  currentHref: '/eton' | '/collection/trash'
+  currentHref: '/eton' | '/collection/trash' | '/collection/encrypted'
   expanded: boolean
   onToggle: () => void
+  showEncryption: boolean
 }) {
   const locale = useLocale()
   const t = useTranslations('note')
@@ -30,6 +33,15 @@ export default function NoteSidebar({
   }
   const collections = [
     {href: '/eton', label: t('collections.all'), Icon: IconNotebook},
+    ...(showEncryption
+      ? [
+          {
+            href: '/collection/encrypted',
+            label: t('collections.encrypted'),
+            Icon: IconLock,
+          },
+        ]
+      : []),
     {
       href: '/collection/trash',
       label: t('collections.deleted'),

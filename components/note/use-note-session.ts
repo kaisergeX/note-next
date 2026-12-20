@@ -1,6 +1,12 @@
 'use client'
 
-import {createElement, useLayoutEffect, useRef, useState} from 'react'
+import {
+  createElement,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {useSession} from 'next-auth/react'
 import {useSearchParams} from 'next/navigation'
 import type {Note} from '~/db/schema/notes'
@@ -10,7 +16,12 @@ import {useRouter} from '~/i18n/navigation'
 import {useTranslations} from 'next-intl'
 import Button from '~/components/ui/button'
 import NoteVersionPicker from './note-version-picker'
-import {beginNoteSync, getNoteSync} from '~/lib/notes/session-sync'
+import {
+  beginNoteSync,
+  getNoteSync,
+  getNoteSyncAccount,
+  subscribeNoteSyncAccount,
+} from '~/lib/notes/session-sync'
 import {sameContent} from '~/lib/notes/sync'
 import {usePersistStore} from '~/store'
 import {noteReturnPath} from '~/lib/notes/navigation'
@@ -28,7 +39,14 @@ export function useNoteSession(
   recovery?: RecoveryDraft,
 ) {
   const {data: auth} = useSession()
-  const ownerId = auth?.user?.id
+  // Without a session user, keep editing for the account drafts are still
+  // attached to; it is cleared once the server confirms a sign-out.
+  const attachedAccount = useSyncExternalStore(
+    subscribeNoteSyncAccount,
+    getNoteSyncAccount,
+    () => undefined,
+  )
+  const ownerId = auth?.user?.id ?? attachedAccount
   const session = usePersistStore((state) => state.noteSession)
   const current = getNoteSync()
   const key = recovery
@@ -59,15 +77,20 @@ export function useNoteSession(
   if (hydrated && !selecting && mountedKey !== documentKey)
     setMountedKey(documentKey)
   if (!active && mountedKey !== undefined) setMountedKey(undefined)
-  useLayoutEffect(
-    () => () => {
-      // Cached routes disconnect layout effects when hidden. A later visit may
-      // resume this view after its outgoing navigation has finished.
+  const hidden = useRef(false)
+  const timesHidden = useRef(0)
+  useLayoutEffect(() => {
+    hidden.current = false
+    const hiddenBefore = timesHidden.current
+    // Cached routes disconnect layout effects when hidden. A later visit may
+    // resume this view after its outgoing navigation has finished.
+    return () => {
+      hidden.current = true
+      timesHidden.current = hiddenBefore + 1
       leaving.current = undefined
       setMountedKey(undefined)
-    },
-    [],
-  )
+    }
+  }, [])
   useLayoutEffect(() => {
     let alive = true
     if (!active) leaving.current = undefined
@@ -177,11 +200,19 @@ export function useNoteSession(
     ready: matches && !selecting && (hydrated || mountedKey === documentKey),
     pending: session?.key === key && Boolean(session.operation),
     error: session?.key === key ? session.error : undefined,
-    saveAndLeave: (onSuccess: () => void | Promise<void>) =>
-      getNoteSync()?.leave('save', () => {
-        leaving.current = documentKey
-        return onSuccess()
-      }),
+    /** `left` tells the caller that Back left this view while it was saving. */
+    saveAndLeave: (onSuccess: (left: boolean) => void | Promise<void>) => {
+      const visit = timesHidden.current
+      return getNoteSync()?.leave('save', () => {
+        const left = timesHidden.current !== visit
+        // Back left while saving and the note has been opened again since.
+        // That visit did not ask to close.
+        if (left && !hidden.current) return false
+        // Marking a hidden view would leave its next visit blank.
+        if (!hidden.current) leaving.current = documentKey
+        return onSuccess(left)
+      })
+    },
     trashAndLeave: (onSuccess: () => void | Promise<void>) =>
       getNoteSync()?.leave('trash', () => {
         leaving.current = documentKey

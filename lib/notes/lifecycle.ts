@@ -5,7 +5,8 @@ export type LifecycleNote = Note & {deadlineToken: string | null}
 
 export type NoteMutationResult =
   | {status: 'success' | 'already_applied'; note: LifecycleNote}
-  | {status: 'unavailable' | 'conflict' | 'invalid_input' | 'retryable_error'}
+  | {status: 'unavailable'; deleted?: boolean}
+  | {status: 'conflict' | 'invalid_input' | 'retryable_error'}
 
 export function noteMutationSucceeded(
   result: NoteMutationResult,

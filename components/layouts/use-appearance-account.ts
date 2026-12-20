@@ -1,8 +1,9 @@
 'use client'
 
 import {useSession} from 'next-auth/react'
-import {useEffect, useRef, useSyncExternalStore} from 'react'
+import {useEffect, useSyncExternalStore} from 'react'
 import {usePersistStore} from '~/store'
+import {recoverSession} from './use-confirmed-session-owner'
 
 const ACCOUNT_KEY = 'etoN-appearance-session-account'
 let confirmedAccount: string | undefined
@@ -44,16 +45,10 @@ function rememberAccount(account: string | undefined) {
 
 /** A failed session fetch is not a confirmed sign-out. Keep the offline queue attached. */
 export function useAppearanceAccount() {
-  const {data: session, status, update} = useSession()
+  const {data: session, status} = useSession()
   const hydrated = usePersistStore((state) => state.hasHydrated)
   const account = useSyncExternalStore(subscribe, getAccount, getServerAccount)
-  const refreshSession = useRef(update)
-  const lastRecovery = useRef(0)
   const sessionAccount = !session?.error ? session?.user.email : undefined
-
-  useEffect(() => {
-    refreshSession.current = update
-  }, [update])
 
   useEffect(() => {
     if (!hydrated) return
@@ -110,11 +105,7 @@ export function useAppearanceAccount() {
         if (stopped) return
         publishAccount(confirmed)
         // Recover the shared session UI too after Auth.js lost it offline.
-        // Throttle recovery if a second network request fails independently.
-        if (confirmed && Date.now() - lastRecovery.current > 10000) {
-          lastRecovery.current = Date.now()
-          void refreshSession.current()
-        }
+        if (confirmed) recoverSession()
       } catch {
         retainAccount()
       } finally {

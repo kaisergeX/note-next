@@ -21,6 +21,13 @@ test('server refusals remain failures rather than closing the editor as success'
     assert.equal(result.status, status)
     assert.equal(noteMutationSucceeded(result), false)
   }
+  assert.deepEqual(
+    await performNoteMutation(async () => ({
+      status: 'unavailable',
+      deleted: true,
+    })),
+    {status: 'unavailable', deleted: true},
+  )
 })
 
 test('authenticated note paths bypass service-worker caching, including HTML and RSC keys', async () => {
@@ -30,11 +37,16 @@ test('authenticated note paths bypass service-worker caching, including HTML and
     '/en/eton/id',
     '/vi/trash',
     '/en/collection/drafts',
+    '/en/collection/encrypted',
     '/vi/collection/trash',
     '/collection/drafts.rsc',
     '/trash/id',
     '/en/full/eton/id',
     '/api/note/id',
+    '/api/note-vault',
+    '/api/note-vault/passkey',
+    '/api/note-encryption',
+    '/api/note-encryption/id',
     '/api/cron/note-cleanup',
     '/en/trash.rsc',
     '/vi/eton.html',
@@ -75,7 +87,10 @@ test('precache excludes unresolved route templates and protected note pages', as
     '/en/trash',
     '/en/eton',
     '/en/collection/drafts',
+    '/en/collection/encrypted',
     '/vi/collection/trash',
+    '/api/note-vault',
+    '/api/note-encryption',
     '/api/cron/note-cleanup',
   ])
     assert.equal(isPrecacheablePath(path), false)

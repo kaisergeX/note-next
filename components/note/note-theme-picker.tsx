@@ -2,6 +2,7 @@ import {cn} from 'cn'
 import {IconPalette, IconPaletteOff} from '@tabler/icons-react'
 import {Fragment} from 'react'
 import {useTranslations} from 'next-intl'
+import type {NoteTheme} from '~/db/schema/notes'
 import {twNoteThemeConfig} from '~/config/tailwindTheme'
 import PopoverBase from '~/components/ui/popover'
 import Button, {buttonClass, type ButtonSize} from '~/components/ui/button'
@@ -10,12 +11,29 @@ import {usePersistStore} from '~/store'
 export const NoteThemePicker = ({
   disabled = false,
   size = 'sm',
-}: {disabled?: boolean; size?: ButtonSize} = {}) => {
+  theme: themeProp,
+  onPick,
+}: {
+  disabled?: boolean
+  size?: ButtonSize
+  theme?: NoteTheme | null
+  onPick?: (theme: NoteTheme | null) => void
+} = {}) => {
   const tAccessibility = useTranslations('note.accessibility')
-  const {theme, setMutateNoteData} = usePersistStore((s) => ({
+  const {theme: storeTheme, setMutateNoteData} = usePersistStore((s) => ({
     theme: s.mutateNoteData?.theme,
     setMutateNoteData: s.setMutateNoteData,
   }))
+
+  const theme = onPick && themeProp !== undefined ? themeProp : storeTheme
+
+  const pickTheme = (themeName: NoteTheme | null) => {
+    if (onPick) {
+      onPick(themeName)
+      return
+    }
+    setMutateNoteData({theme: themeName})
+  }
 
   const menuColors = [
     {
@@ -27,7 +45,7 @@ export const NoteThemePicker = ({
           iconOnly
           title="Default"
           aria-label="Default theme"
-          onClick={() => setMutateNoteData({theme: null})}
+          onClick={() => pickTheme(null)}
           disabled={!theme}
         >
           <IconPaletteOff />
@@ -48,7 +66,7 @@ export const NoteThemePicker = ({
           title={themeName}
           aria-label={tAccessibility('selectTheme', {theme: themeName})}
           type="button"
-          onClick={() => setMutateNoteData({theme: themeName})}
+          onClick={() => pickTheme(themeName)}
           disabled={theme === themeName}
         />
       ),

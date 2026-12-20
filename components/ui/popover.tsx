@@ -52,6 +52,8 @@ export type PopoverBaseProps = {
   trigger: ReactNode
   /** Accessible name for icon-only triggers. */
   triggerAriaLabel?: string
+  /** Native hover tooltip for icon-only triggers. */
+  triggerTitle?: string
   triggerClassName?: string
   /** Extra classes on the popover div — visuals live here, in the callers. */
   className?: string
@@ -96,6 +98,7 @@ export default function PopoverBase({
   anchor = 'bottom-end',
   trigger,
   triggerAriaLabel,
+  triggerTitle,
   triggerClassName,
   className,
   disabled,
@@ -261,6 +264,7 @@ export default function PopoverBase({
         popoverTarget={id}
         popoverTargetAction="toggle"
         aria-label={triggerAriaLabel}
+        title={triggerTitle}
         aria-expanded={open}
         aria-controls={id}
         className={triggerClassName}

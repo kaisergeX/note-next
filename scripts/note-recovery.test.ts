@@ -7,7 +7,7 @@ import {migrate} from 'drizzle-orm/postgres-js/migrator'
 import {eq, inArray, sql} from 'drizzle-orm'
 import postgres from 'postgres'
 import {createNoteRepository} from '../db/repositories/notes'
-import {notesTable} from '../db/schema/notes'
+import {notesTable, noteCreationKeysTable} from '../db/schema/notes'
 import {usersTable} from '../db/schema/users'
 import {
   noteMutationSucceeded,
@@ -220,6 +220,111 @@ test('all lifecycle updates advance revisions and old create retries never resur
   assert.equal(await repo.getNote(alice, first.id), null)
 })
 
+test('permanent delete reports completion only for an owner creation key and absent note row', async () => {
+  const created: string[] = []
+  try {
+    const saved = synced(await repo.syncNote(alice, saveRequest()))
+    created.push(saved.id)
+    const trash = success(await repo.moveNoteToTrash(alice, saved.id))
+    const deleted = await repo.permanentlyDeleteTrashedNote(
+      alice,
+      saved.id,
+      trash.deadlineToken,
+    )
+    assert.equal(deleted.status, 'success')
+    const retry = await repo.permanentlyDeleteTrashedNote(
+      alice,
+      saved.id,
+      trash.deadlineToken,
+    )
+    assert.deepEqual(retry, {status: 'unavailable', deleted: true})
+    assert.equal(
+      (
+        await db
+          .select()
+          .from(noteCreationKeysTable)
+          .where(eq(noteCreationKeysTable.id, saved.id))
+      ).length,
+      1,
+    )
+    assert.deepEqual(
+      await repo.restoreNote(alice, saved.id, trash.deadlineToken),
+      {status: 'unavailable'},
+    )
+
+    const restored = synced(await repo.syncNote(alice, saveRequest()))
+    created.push(restored.id)
+    const restoredTrash = success(
+      await repo.moveNoteToTrash(alice, restored.id),
+    )
+    success(
+      await repo.restoreNote(alice, restored.id, restoredTrash.deadlineToken),
+    )
+    assert.deepEqual(
+      await repo.permanentlyDeleteTrashedNote(
+        alice,
+        restored.id,
+        restoredTrash.deadlineToken,
+      ),
+      {status: 'unavailable'},
+    )
+    assert.ok(await repo.getNote(alice, restored.id))
+
+    const foreign = synced(await repo.syncNote(alice, saveRequest()))
+    created.push(foreign.id)
+    const foreignTrash = success(await repo.moveNoteToTrash(alice, foreign.id))
+    assert.deepEqual(
+      await repo.permanentlyDeleteTrashedNote(
+        bob,
+        foreign.id,
+        foreignTrash.deadlineToken,
+      ),
+      {status: 'unavailable'},
+    )
+
+    assert.deepEqual(
+      await repo.permanentlyDeleteTrashedNote(
+        alice,
+        randomUUID(),
+        trash.deadlineToken,
+      ),
+      {status: 'unavailable'},
+    )
+
+    const plain = success(
+      await repo.createNote(alice, {
+        title: '<p>No creation key</p>',
+        content: '<p>Body</p>',
+        theme: null,
+      }),
+    )
+    created.push(plain.id)
+    const plainTrash = success(await repo.moveNoteToTrash(alice, plain.id))
+    success(
+      await repo.permanentlyDeleteTrashedNote(
+        alice,
+        plain.id,
+        plainTrash.deadlineToken,
+      ),
+    )
+    assert.deepEqual(
+      await repo.permanentlyDeleteTrashedNote(
+        alice,
+        plain.id,
+        plainTrash.deadlineToken,
+      ),
+      {status: 'unavailable'},
+    )
+  } finally {
+    if (created.length) {
+      await db
+        .delete(noteCreationKeysTable)
+        .where(inArray(noteCreationKeysTable.id, created))
+      await db.delete(notesTable).where(inArray(notesTable.id, created))
+    }
+  }
+})
+
 test('sync refuses another rendered account, foreign notes, and empty structural creates', async () => {
   assert.equal(
     (await repo.syncNote(bob, saveRequest())).status,
@@ -394,7 +499,7 @@ test('atomic draft trash preserves metadata and elapsed retention across DST; re
   const note = await fixture()
   await db
     .update(notesTable)
-    .set({isArchived: true, isEncrypted: true})
+    .set({isArchived: true})
     .where(eq(notesTable.id, note.id))
   await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL TIME ZONE 'America/New_York'`)
@@ -444,7 +549,7 @@ test('atomic draft trash preserves metadata and elapsed retention across DST; re
     assert.equal(restored.authorId, alice)
     assert.equal(restored.createdAt.getTime(), note.createdAt.getTime())
     assert.equal(restored.isArchived, true)
-    assert.equal(restored.isEncrypted, true)
+    assert.equal(restored.isEncrypted, false)
     assert.equal(restored.title, 'Draft')
     assert.equal(restored.content, 'Unsaved body')
     assert.equal(restored.theme, 'pink')

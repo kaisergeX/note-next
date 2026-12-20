@@ -6,7 +6,8 @@ export const EMPTY_TRASH_PHRASES = {
 export type TrashIdentity = {id: string; deadlineToken: string}
 export type TrashPreview = {count: number; snapshot: string}
 export type TrashBulkResult =
-  | {status: 'success'; count: number}
+  // `deletedIds` lets the browser drop its own copies of those notes.
+  | {status: 'success'; count: number; deletedIds?: string[]}
   | {
       status:
         | 'conflict'

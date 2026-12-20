@@ -15,6 +15,7 @@ import {
 import {
   meaningfulContent,
   reconcile,
+  retryDelay,
   sameContent,
   snapshot,
   type SyncRequest,
@@ -61,7 +62,10 @@ const defaultDependencies: NoteSyncDependencies = {
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        'x-note-encryption-protocol': '1',
+      },
       body: JSON.stringify(request),
       signal: AbortSignal.timeout(20000),
     })
@@ -70,6 +74,15 @@ const defaultDependencies: NoteSyncDependencies = {
 }
 const controllers = new Map<string, NoteSyncSession>()
 let account: string | undefined
+const accountListeners = new Set<() => void>()
+/** The account drafts are attached to. It outlives a failed session fetch. */
+export const getNoteSyncAccount = () => account
+export function subscribeNoteSyncAccount(onChange: () => void) {
+  accountListeners.add(onChange)
+  return () => {
+    accountListeners.delete(onChange)
+  }
+}
 export const getNoteSync = () => {
   const id = usePersistStore.getState().noteSession?.identity
   return id ? controllers.get(id) : undefined
@@ -85,6 +98,7 @@ export function setNoteSyncAccount(ownerId?: string) {
   }
   if (getNoteSync()?.record.ownerId !== ownerId)
     usePersistStore.getState().setMutateNoteData(undefined)
+  accountListeners.forEach((onChange) => onChange())
 }
 
 // Controllers outlive a view handoff. Timers exist only for dirty work, never
@@ -205,9 +219,12 @@ export class NoteSyncSession {
     return Boolean(
       (this.record.conflict && !this.resolutionPending) ||
       this.record.unavailable ||
-      ['unauthenticated', 'invalid_input', 'account_changed'].includes(
-        this.state.syncStatus ?? '',
-      ),
+      [
+        'unauthenticated',
+        'invalid_input',
+        'reload_required',
+        'account_changed',
+      ].includes(this.state.syncStatus ?? ''),
     )
   }
 
@@ -495,10 +512,16 @@ export class NoteSyncSession {
           'invalid_input',
           'unauthenticated',
           'account_changed',
+          'reload_required',
           'retryable_error',
         ].includes(result.status)
       )
         result = {status: 'retryable_error'}
+      if (
+        (result.status === 'success' || result.status === 'conflict') &&
+        result.note.isEncrypted
+      )
+        result = {status: 'invalid_input'}
     } catch {
       result = {status: 'retryable_error'}
     }
@@ -521,11 +544,18 @@ export class NoteSyncSession {
       if (this.failures <= 4)
         this.serverTimer = setTimeout(
           () => void this.flush(),
-          Math.max(
-            10000,
-            Math.min(60000, 2000 * 2 ** this.failures) + Math.random() * 1000,
-          ),
+          retryDelay(this.failures),
         )
+      return
+    }
+    if (result.status === 'reload_required') {
+      // A stale client must reload before it may send this write again. Keep the
+      // browser copy and never schedule an automatic resend.
+      this.record.flight = undefined
+      this.record.resolution = undefined
+      this.failures = 0
+      this.publish({syncStatus: 'reload_required'})
+      await this.persist()
       return
     }
     this.record.flight = undefined
@@ -663,6 +693,8 @@ export class NoteSyncSession {
       result = {status: 'retryable_error'}
     }
     if (this.stopped) return false
+    if (result.status === 'success' && result.note.isEncrypted)
+      result = {status: 'invalid_input'}
     if (result.status === 'retryable_error') {
       this.publish({remoteCheckFailed: true})
       return false
@@ -910,11 +942,14 @@ export class NoteSyncSession {
       await this.persist()
       return {status: 'unavailable'}
     }
+    if (result.status === 'success' && result.note.isEncrypted)
+      result = {status: 'invalid_input'}
     if (result.status !== 'success') {
       this.publish({
         remoteCheckFailed: true,
         ...(result.status === 'unauthenticated' ||
-        result.status === 'account_changed'
+        result.status === 'account_changed' ||
+        result.status === 'invalid_input'
           ? {syncStatus: result.status}
           : {}),
       })
@@ -1030,7 +1065,8 @@ export class NoteSyncSession {
     }
   }
 
-  async leave(kind: 'save' | 'trash', onSuccess: () => void | Promise<void>) {
+  /** `onSuccess` returns `false` when the view is to stay, keeping its session. */
+  async leave(kind: 'save' | 'trash', onSuccess: () => unknown) {
     if (this.state.operation || this.stopped || this.resolving) return
     this.publish({operation: kind, error: undefined})
     await this.flush(kind, true)
@@ -1052,11 +1088,14 @@ export class NoteSyncSession {
       this.publish({operation: undefined, error: kind})
       return
     }
-    await onSuccess()
-    if (usePersistStore.getState().noteSession?.identity === this.record.id)
+    const stays = (await onSuccess()) === false
+    if (
+      !stays &&
+      usePersistStore.getState().noteSession?.identity === this.record.id
+    )
       usePersistStore.getState().setMutateNoteData(undefined)
     this.publish({operation: undefined})
-    if (!this.dirty || empty) {
+    if (!stays && (!this.dirty || empty)) {
       if (empty)
         await this.io
           .clear(this.record.id, this.record.generation)
@@ -1247,31 +1286,75 @@ export async function discardAccountMemory(ownerId: string) {
 }
 
 export async function removeAccountRecovery(ownerId: string) {
+  // First, so that it goes even if clearing the databases below fails.
+  const {clearProvisionalVault} = await import('./encryption/storage')
+  clearProvisionalVault(ownerId)
   await discardAccountMemory(ownerId)
+  const {discardVaultEdits} = await import('./encryption/runtime')
+  discardVaultEdits(ownerId)
   await clearAccountDrafts(ownerId)
 }
 
 export async function requestAccountExit(): Promise<boolean> {
   if (!account) return true
+  const ownerId = account
+  const {lockVault} = await import('./encryption/runtime')
+  if (!(await lockVault(ownerId, false))) {
+    const allowed = await new Promise<boolean>((resolve) =>
+      window.dispatchEvent(
+        new CustomEvent('note-account-exit', {
+          detail: {
+            ownerId,
+            hasOrdinaryDrafts: false,
+            hasEncryptedWork: true,
+            lockBlocked: true,
+            resolve,
+          },
+        }),
+      ),
+    )
+    if (allowed) void lockVault(ownerId, true)
+    return allowed
+  }
   const controller = getNoteSync()
   const durable = !controller?.dirty || (await controller.persist())
   try {
-    const drafts = await listDrafts(account)
-    if (!drafts.length && durable) return true
-    return await new Promise<boolean>((resolve) =>
+    const drafts = await listDrafts(ownerId)
+    const {hasUnsavedEncryptedRecovery} = await import('./encryption/storage')
+    const hasEncryptedWork = await hasUnsavedEncryptedRecovery(ownerId)
+    const hasOrdinaryDrafts = drafts.length > 0
+    if (!hasOrdinaryDrafts && !hasEncryptedWork && durable) {
+      void lockVault(ownerId, true)
+      return true
+    }
+    const allowed = await new Promise<boolean>((resolve) =>
       window.dispatchEvent(
         new CustomEvent('note-account-exit', {
-          detail: {ownerId: account, resolve},
+          detail: {
+            ownerId,
+            hasOrdinaryDrafts,
+            hasEncryptedWork,
+            resolve,
+          },
         }),
       ),
     )
+    if (allowed) void lockVault(ownerId, true)
+    return allowed
   } catch {
-    return await new Promise<boolean>((resolve) =>
+    const allowed = await new Promise<boolean>((resolve) =>
       window.dispatchEvent(
         new CustomEvent('note-account-exit', {
-          detail: {ownerId: account, resolve},
+          detail: {
+            ownerId,
+            hasOrdinaryDrafts: true,
+            hasEncryptedWork: true,
+            resolve,
+          },
         }),
       ),
     )
+    if (allowed) void lockVault(ownerId, true)
+    return allowed
   }
 }

@@ -12,6 +12,8 @@ import {
 } from '~/lib/notes/transitions'
 import {Link} from '~/i18n/navigation'
 import {useWindowEvent} from '~/util/hooks/use-window-event'
+import {useConfirmedSessionOwner} from '~/components/layouts/use-confirmed-session-owner'
+import {usePageOwner} from '~/components/layouts/account-data-sync'
 import Button, {buttonClass} from '~/components/ui/button'
 import {exportDrafts} from '~/lib/notes/drafts'
 import ConfirmationDialog from '~/components/ui/confirmation-dialog'
@@ -23,11 +25,25 @@ import {
   removeAccountRecovery,
   setNoteSyncAccount,
 } from '~/lib/notes/session-sync'
+import {createGuardedNavigator} from '~/lib/notes/hold-link-clicks'
+import {
+  flushMountedVaultEdits,
+  hasMountedVaultEdits,
+  hasUnsavedVaultEdits,
+} from '~/lib/notes/encryption/runtime'
 
-type ExitRequest = {ownerId: string; resolve: (allowed: boolean) => void}
+type ExitRequest = {
+  ownerId: string
+  hasOrdinaryDrafts?: boolean
+  hasEncryptedWork?: boolean
+  lockBlocked?: boolean
+  resolve: (allowed: boolean) => void
+}
 export default function NotePersistence() {
   const {data: session, status} = useSession()
   const ownerId = session?.user?.id
+  const confirmedOwnerId = useConfirmedSessionOwner()
+  const pageOwner = usePageOwner()
   const router = useRouter()
   const refreshKey = useRef({})
   const t = useTranslations('note.recovery')
@@ -39,8 +55,14 @@ export default function NotePersistence() {
     descriptionId = useId()
   const activeTitleId = discard ? `${titleId}-discard` : titleId
   useEffect(() => {
-    if (status !== 'loading') setNoteSyncAccount(ownerId)
-  }, [ownerId, status])
+    if (status === 'loading') return
+    // A session fetch that cannot reach the server also reports no user. Detach
+    // drafts and drop the exit guard only for a sign-out the server confirmed.
+    if (ownerId) setNoteSyncAccount(ownerId)
+    else if (confirmedOwnerId === null) setNoteSyncAccount(undefined)
+    else if (confirmedOwnerId === undefined && pageOwner)
+      setNoteSyncAccount(pageOwner)
+  }, [ownerId, confirmedOwnerId, pageOwner, status])
   useEffect(() => {
     const key = refreshKey.current
     return () => cancelNoteListTransition(key)
@@ -50,8 +72,9 @@ export default function NotePersistence() {
   })
   useWindowEvent('beforeunload', (rawEvent) => {
     const event = rawEvent as BeforeUnloadEvent
-    if (hasUnsafeDraft()) {
-      void persistCurrentDraft()
+    if (hasUnsafeDraft() || hasUnsavedVaultEdits()) {
+      void persistCurrentDraft().catch(() => {})
+      void flushMountedVaultEdits()
       event.preventDefault()
       event.returnValue = ''
     }
@@ -71,44 +94,19 @@ export default function NotePersistence() {
         void getNoteSync()?.flush()
       } else void getNoteSync()?.refreshRemote()
     }
-    let replaying = false
-    const navigation = (event: MouseEvent) => {
-      if (
-        replaying ||
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return
-      const anchor = (event.target as Element).closest<HTMLAnchorElement>(
-        'a[href]',
-      )
-      if (
-        !anchor ||
-        anchor.target === '_blank' ||
-        anchor.hasAttribute('download') ||
-        !hasUnsafeDraft()
-      )
-        return
-      event.preventDefault()
-      void persistCurrentDraft().then((safe) => {
-        if (!safe || hasUnsafeDraft()) {
-          getNoteSync()?.retry()
-          return
-        }
-        replaying = true
-        anchor.click()
-        replaying = false
-      })
-    }
+    const guard = createGuardedNavigator({
+      hasUnsafeDraft,
+      hasMountedVaultEdits,
+      persistDraft: persistCurrentDraft,
+      flushVault: flushMountedVaultEdits,
+      onDraftUnsafe: () => getNoteSync()?.retry(),
+    })
     document.addEventListener('visibilitychange', hidden)
-    document.addEventListener('click', navigation, true)
+    document.addEventListener('click', guard.handleClick, true)
     return () => {
+      guard.dispose()
       document.removeEventListener('visibilitychange', hidden)
-      document.removeEventListener('click', navigation, true)
+      document.removeEventListener('click', guard.handleClick, true)
     }
   }, [])
   const finish = (allowed: boolean) => {
@@ -163,23 +161,31 @@ export default function NotePersistence() {
       </Dialog.Header>
       <Dialog.Content className="pt-0 text-sm">
         <p id={descriptionId} className="text-ink-muted">
-          {t(discard ? 'exitDiscardBody' : 'exitDescription')}
+          {t(
+            discard
+              ? 'exitDiscardBody'
+              : exit?.lockBlocked
+                ? 'exitLockBlocked'
+                : 'exitDescription',
+          )}
         </p>
-        {!discard && (
+        {!discard && !exit?.lockBlocked && (
           <p className="text-ink-muted mt-2 text-xs">{t('exitRetention')}</p>
         )}
         {error && (
           <div className="text-destructive mt-3 text-sm" role="alert">
             <p>{t(discard ? 'recoveryFailed' : 'storageFailed')}</p>
-            <Button
-              variant="link"
-              onClick={() => {
-                const current = getNoteSync()
-                if (current) exportDrafts([current.record])
-              }}
-            >
-              {t('export')}
-            </Button>
+            {!discard && Boolean(getNoteSync()) && (
+              <Button
+                variant="link"
+                onClick={() => {
+                  const current = getNoteSync()
+                  if (current) exportDrafts([current.record])
+                }}
+              >
+                {t('export')}
+              </Button>
+            )}
           </div>
         )}
       </Dialog.Content>
@@ -219,7 +225,11 @@ export default function NotePersistence() {
         ) : (
           <>
             <Link
-              href="/collection/browser-work"
+              href={
+                !exit?.hasOrdinaryDrafts && exit?.hasEncryptedWork
+                  ? '/collection/encrypted'
+                  : '/collection/browser-work'
+              }
               className={buttonClass({variant: 'primary'})}
               aria-disabled={busy || undefined}
               onClick={(event) => {
@@ -229,15 +239,17 @@ export default function NotePersistence() {
             >
               {t('reviewNoteDrafts')}
             </Link>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              loading={busy}
-              className="h-auto min-h-10 whitespace-normal"
-              onClick={() => void keepAndContinue()}
-            >
-              {t('keepOnDevice')}
-            </Button>
+            {!exit?.lockBlocked && (
+              <Button
+                variant="secondary"
+                disabled={busy}
+                loading={busy}
+                className="h-auto min-h-10 whitespace-normal"
+                onClick={() => void keepAndContinue()}
+              >
+                {t('keepOnDevice')}
+              </Button>
+            )}
             <Button
               variant="danger"
               className="sm:mr-auto"
