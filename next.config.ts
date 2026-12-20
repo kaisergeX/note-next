@@ -17,6 +17,22 @@ const nextConfig: NextConfig = {
       validationLevel: 'manual-warning',
     },
   },
+  // There is deliberately no script policy: see
+  // docs/note-encryption/release-readiness.md.
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+          },
+          {key: 'X-Content-Type-Options', value: 'nosniff'},
+        ],
+      },
+    ]
+  },
   images: {
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [

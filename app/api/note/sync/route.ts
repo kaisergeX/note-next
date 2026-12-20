@@ -1,9 +1,16 @@
+import {
+  encryptionRepository,
+  hasValidSaveOrigin,
+} from '~/lib/notes/encryption/server-http'
+import {extractErrorCode} from '~/lib/notes/encryption/mutation-http'
+import {ENCRYPTED_PROTOCOL_HEADER} from '~/lib/notes/encryption/sync'
 import {type NextRequest, NextResponse} from 'next/server'
 import {auth} from '~/auth'
 import {accountRepository} from '~/db/helper/account'
 import {getNoteMutationCacheKeys} from '~/db/helper'
 import {revalidateTag} from 'next/cache'
 import type {SyncResult} from '~/lib/notes/sync'
+import {readSyncBody, SYNC_BODY_BYTE_LIMIT} from '~/lib/notes/read-sync-body'
 
 export async function POST(request: NextRequest) {
   const reply = (result: SyncResult, status = 200) =>
@@ -11,18 +18,24 @@ export async function POST(request: NextRequest) {
       status,
       headers: {'Cache-Control': 'private, no-store'},
     })
-  if (request.headers.get('origin') !== request.nextUrl.origin)
-    return reply({status: 'invalid_input'}, 403)
+  if (!hasValidSaveOrigin(request)) return reply({status: 'invalid_input'}, 403)
   const session = await auth()
   if (!session?.user?.id || session.error)
     return reply({status: 'unauthenticated'}, 401)
-  // Bound the wire payload before parsing; never echo exceptions/SQL parameters.
-  if (Number(request.headers.get('content-length')) > 1100000)
-    return reply({status: 'invalid_input'}, 413)
   try {
-    const text = await request.text()
-    if (new TextEncoder().encode(text).length > 1100000)
+    if (
+      request.headers.get(ENCRYPTED_PROTOCOL_HEADER) !== '1' &&
+      (await encryptionRepository.hasVault(session.user.id))
+    )
+      return NextResponse.json(
+        {status: 'reload_required'},
+        {status: 426, headers: {'Cache-Control': 'private, no-store'}},
+      )
+    // Bound the wire payload before parsing; never echo exceptions/SQL parameters.
+    if (Number(request.headers.get('content-length')) > SYNC_BODY_BYTE_LIMIT)
       return reply({status: 'invalid_input'}, 413)
+    const text = await readSyncBody(request)
+    if (text === null) return reply({status: 'invalid_input'}, 413)
     let input: unknown
     try {
       input = JSON.parse(text)
@@ -46,7 +59,14 @@ export async function POST(request: NextRequest) {
       }
     }
     return reply(result)
-  } catch {
+  } catch (error) {
+    // Database exceptions may include ordinary note text in SQL parameters.
+    const code = extractErrorCode(error)
+    console.error(
+      code
+        ? `POST /api/note/sync failed (${code})`
+        : 'POST /api/note/sync failed',
+    )
     return reply({status: 'retryable_error'}, 503)
   }
 }

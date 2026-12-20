@@ -52,6 +52,9 @@ type NoteDatabase = Pick<
 function createNoteQueries(db: NoteDatabase) {
   const projection = {
     ...getTableColumns(notesTable),
+    // Ordinary note queries and mutations omit ciphertext; encrypted bodies load
+    // exclusively through db/repositories/note-encryption.ts.
+    encryptedPayload: sql<null>`null`,
     // Preserve PostgreSQL microseconds; Date alone loses precision.
     deadlineToken: sql<
       string | null
@@ -257,7 +260,13 @@ function createNoteQueries(db: NoteDatabase) {
       await db
         .update(notesTable)
         .set(parsed.data)
-        .where(and(owned(ownerId, noteId), active))
+        .where(
+          and(
+            owned(ownerId, noteId),
+            active,
+            eq(notesTable.isEncrypted, false),
+          ),
+        )
         .returning(projection),
     )
   }
@@ -278,7 +287,15 @@ function createNoteQueries(db: NoteDatabase) {
         // are elapsed time; calendar days vary across daylight-saving changes.
         pendingDeleteAt: sql`clock_timestamp() + ${NOTE_RETENTION_SECONDS} * interval '1 second'`,
       })
-      .where(and(owned(ownerId, noteId), active))
+      .where(
+        and(
+          owned(ownerId, noteId),
+          active,
+          // Trashing without an attached draft permits encrypted notes: their
+          // ciphertext stays untouched while only metadata moves to Trash.
+          parsed ? eq(notesTable.isEncrypted, false) : undefined,
+        ),
+      )
       .returning(projection)
     if (rows[0]) return {status: 'success', note: rows[0]}
     const current = await getTrashNote(ownerId, noteId)
@@ -310,9 +327,28 @@ function createNoteQueries(db: NoteDatabase) {
     if (rows[0]) return {status: 'success', note: rows[0]}
     // Only classify a currently owner-visible recoverable row. Other states share
     // unavailable; don't infer completion of a request we haven't recorded.
-    return (await getTrashNote(ownerId, noteId))
-      ? {status: 'conflict'}
-      : {status: 'unavailable'}
+    if (await getTrashNote(ownerId, noteId)) return {status: 'conflict'}
+    if (remove) {
+      const [creation] = await db
+        .select({id: noteCreationKeysTable.id})
+        .from(noteCreationKeysTable)
+        .where(
+          and(
+            eq(noteCreationKeysTable.id, noteId),
+            eq(noteCreationKeysTable.authorId, ownerId),
+          ),
+        )
+        .limit(1)
+      if (creation) {
+        const [existing] = await db
+          .select({id: notesTable.id})
+          .from(notesTable)
+          .where(eq(notesTable.id, noteId))
+          .limit(1)
+        if (!existing) return {status: 'unavailable', deleted: true}
+      }
+    }
+    return {status: 'unavailable'}
   }
   async function getServerTime() {
     const [clock] = await db
@@ -371,6 +407,7 @@ function createNoteQueries(db: NoteDatabase) {
       }
       return {status: 'unavailable'}
     }
+    if (current.isEncrypted) return {status: 'conflict', note: current}
     if (
       current.lastMutationId === request.mutationId &&
       sameContent(current, request.content) &&
@@ -395,6 +432,7 @@ function createNoteQueries(db: NoteDatabase) {
           owned(ownerId, request.noteId),
           active,
           eq(notesTable.revision, request.expectedRevision!),
+          eq(notesTable.isEncrypted, false),
         ),
       )
       .returning(projection)
