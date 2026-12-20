@@ -16,9 +16,11 @@ export function publishAccountDataEvent(event: AccountDataEvent) {
   }
 }
 
-export function clearDeletedAccountBrowserData(email: string) {
+export function clearDeletedAccountBrowserData(email?: string) {
   try {
-    localStorage.removeItem(`etoN-appearance-account:${email}`)
+    const target =
+      email || sessionStorage.getItem('etoN-appearance-session-account')
+    if (target) localStorage.removeItem(`etoN-appearance-account:${target}`)
     sessionStorage.removeItem('etoN-appearance-session-account')
   } catch {
     /* Storage may be unavailable. */

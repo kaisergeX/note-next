@@ -27,6 +27,7 @@ import {
 } from '~/lib/account/client-events'
 import {usePersistStore} from '~/store'
 import {useTrashRefresh} from '~/components/note/trash/use-trash-refresh'
+import {useAccountPageOwner} from '~/components/layouts/account-data-sync'
 import BaseConfirmationDialog from '~/components/ui/confirmation-dialog'
 import {
   pauseAccountDrafts,
@@ -80,6 +81,8 @@ export default function AccountActions({
   serverNow,
   returning,
   verificationFailed,
+  verificationCancelled,
+  verificationExpired,
 }: {
   ownerId: string
   email: string
@@ -90,13 +93,21 @@ export default function AccountActions({
   serverNow: number
   returning: boolean
   verificationFailed: boolean
+  verificationCancelled: boolean
+  verificationExpired: boolean
 }) {
   const t = useTranslations('user.settings.dataActions')
   const locale = useLocale()
   const router = useRouter()
   useTrashRefresh(serverNow, nextTrashExpiry ? [nextTrashExpiry] : [])
+  useAccountPageOwner(ownerId)
+  const returned =
+    returning ||
+    verificationFailed ||
+    verificationCancelled ||
+    verificationExpired
   const [dialog, setDialog] = useState<'trash' | 'delete' | null>(
-    returning || verificationFailed ? 'delete' : null,
+    returned ? 'delete' : null,
   )
   const [count, setCount] = useState(activeCount)
   const [confirmation, setConfirmation] = useState('')
@@ -117,8 +128,7 @@ export default function AccountActions({
     setDialog(null)
     setError(undefined)
     setConfirmation('')
-    if (returning || verificationFailed)
-      router.replace('/settings/account', {scroll: false})
+    if (returned) router.replace('/settings/account', {scroll: false})
   }
   const run = (operation: () => Promise<void>, deleting = false) => {
     if (busy.current) return
@@ -349,6 +359,16 @@ export default function AccountActions({
             {verificationFailed && (
               <p role="alert" className="text-destructive mt-3 text-sm">
                 {t('verificationFailed')}
+              </p>
+            )}
+            {verificationCancelled && (
+              <p role="alert" className="text-destructive mt-3 text-sm">
+                {t('verificationCancelled')}
+              </p>
+            )}
+            {verificationExpired && (
+              <p role="alert" className="text-destructive mt-3 text-sm">
+                {t('verificationExpired')}
               </p>
             )}
           </>

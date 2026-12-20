@@ -6,7 +6,7 @@ import {
   hasFreshDeleteVerification,
   DELETE_VERIFICATION_SECONDS,
 } from '../lib/account/policy'
-import {encodeDeleteIntent, decodeDeleteIntent} from '../lib/account/reauth'
+import {encodeReauthIntent, decodeReauthIntent} from '../lib/account/reauth'
 import {
   isAccountNetworkPath,
   isPrecacheablePath,
@@ -40,23 +40,26 @@ test('reauthentication intent is encrypted, identity-bound, expiring, and tamper
     email: 'fixture@test.invalid',
     locale: 'en' as const,
   }
-  const encoded = await encodeDeleteIntent(intent)
+  const encoded = await encodeReauthIntent('accountDeletion', intent)
   assert.ok(!encoded.includes(intent.email))
-  assert.deepEqual(await decodeDeleteIntent(encoded), intent)
-  assert.equal(await decodeDeleteIntent(`${encoded.slice(0, -5)}xxxxx`), null)
+  assert.deepEqual(await decodeReauthIntent('accountDeletion', encoded), intent)
+  assert.equal(
+    await decodeReauthIntent('accountDeletion', `${encoded.slice(0, -5)}xxxxx`),
+    null,
+  )
   const expired = await encode({
     secret: (process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET)!,
     salt: 'account-delete-verification',
     maxAge: -60,
     token: {...intent, purpose: 'account-delete-verification'},
   })
-  assert.equal(await decodeDeleteIntent(expired), null)
+  assert.equal(await decodeReauthIntent('accountDeletion', expired), null)
   const wrongPurpose = await encode({
     secret: (process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET)!,
     salt: 'other-purpose',
     token: intent,
   })
-  assert.equal(await decodeDeleteIntent(wrongPurpose), null)
+  assert.equal(await decodeReauthIntent('accountDeletion', wrongPurpose), null)
 })
 
 test('account and session responses stay outside service-worker caches', () => {

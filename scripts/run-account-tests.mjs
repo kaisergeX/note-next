@@ -28,6 +28,7 @@ try {
     '--test-concurrency=1',
     'scripts/account-deletion.test.ts',
     'scripts/account-policy.test.ts',
+    'scripts/note-vault-reauth.test.ts',
     'scripts/note-recovery.test.ts',
     'scripts/note-mutation.test.ts',
     'scripts/note-cleanup.test.ts',

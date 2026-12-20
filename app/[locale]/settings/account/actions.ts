@@ -1,16 +1,10 @@
 'use server'
 
-import {cookies} from 'next/headers'
 import {revalidatePath, updateTag} from 'next/cache'
-import {signIn} from '~/auth'
 import {accountRepository} from '~/db/helper/account'
 import {getNoteListCacheKey, getNoteTrashCacheKey} from '~/db/helper'
 import {requireAuth} from '~/server-utils'
-import {
-  DELETE_INTENT_COOKIE,
-  DELETE_VERIFICATION_SECONDS,
-  encodeDeleteIntent,
-} from '~/lib/account/reauth'
+import {startReauthentication} from '~/lib/account/start-reauth'
 
 export async function getBulkTrashCountAction(expectedOwnerId: string) {
   const {userInfo} = await requireAuth()
@@ -56,26 +50,5 @@ export async function beginAccountDeletionAction(
   const {userInfo} = await requireAuth()
   if (userInfo.id !== expectedOwnerId)
     return {status: 'account_changed' as const}
-  const resolvedLocale = locale === 'vi' ? 'vi' : 'en'
-  const intent = await encodeDeleteIntent({
-    userId: userInfo.id,
-    email: userInfo.email,
-    locale: resolvedLocale,
-  })
-  ;(await cookies()).set(DELETE_INTENT_COOKIE, intent, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
-    maxAge: DELETE_VERIFICATION_SECONDS,
-  })
-  await signIn(
-    'google',
-    {redirectTo: `/${resolvedLocale}/settings/account?confirmDelete=1`},
-    {
-      prompt: 'select_account',
-      max_age: '0',
-      login_hint: userInfo.email,
-    },
-  )
+  await startReauthentication('accountDeletion', userInfo, locale)
 }

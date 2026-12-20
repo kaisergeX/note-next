@@ -8,7 +8,7 @@ import {cookies} from 'next/headers'
 import {addUser, getUser, getUserById} from './db/helper/users'
 import {type NewUser} from './db/schema/users'
 import {matchesSessionUser} from './lib/auth/session-identity'
-import {DELETE_INTENT_COOKIE, decodeDeleteIntent} from './lib/account/reauth'
+import {applyReauthClaim, checkReauthSignIn} from './lib/account/reauth'
 
 const VISUAL_QA_EMAIL = 'qa@test.dev'
 
@@ -62,22 +62,20 @@ const authOptions: NextAuthConfig = {
           token.userId = userInfo.id
           token.email = userInfo.email
           delete token.accountDeleteVerifiedAt
+          delete token.vaultSetupVerifiedAt
           delete token.error
-          if (account?.provider === 'google') {
-            const cookieStore = await cookies()
-            const raw = cookieStore.get(DELETE_INTENT_COOKIE)?.value
-            if (raw) {
-              const intent = await decodeDeleteIntent(raw)
-              cookieStore.delete(DELETE_INTENT_COOKIE)
-              if (
-                !intent ||
-                intent.userId !== userInfo.id ||
-                intent.email !== userInfo.email
-              )
-                return null
-              token.accountDeleteVerifiedAt = Date.now()
-            }
-          }
+          if (
+            account?.provider === 'google' &&
+            !(await applyReauthClaim(await cookies(), token, userInfo))
+          )
+            return null
+          // DEV-ONLY: the visual-QA account cannot reauthenticate with Google,
+          // so its own sign-in stands in for vault setup verification.
+          if (
+            process.env.NODE_ENV === 'development' &&
+            account?.provider === 'credentials'
+          )
+            token.vaultSetupVerifiedAt = Date.now()
         }
         // Do not recover a legacy token by email. Deleted IDs never become valid again.
         if (!token.userId) return null
@@ -108,6 +106,7 @@ const authOptions: NextAuthConfig = {
       }
 
       session.accountDeleteVerifiedAt = token.accountDeleteVerifiedAt
+      session.vaultSetupVerifiedAt = token.vaultSetupVerifiedAt
 
       return session
     },
@@ -135,22 +134,13 @@ const authOptions: NextAuthConfig = {
 
       if (account?.provider === 'google') {
         const googleProfile = profile as GoogleProfile
-        const raw = (await cookies()).get(DELETE_INTENT_COOKIE)?.value
-        if (raw) {
-          const intent = await decodeDeleteIntent(raw)
-          const userInfo = intent ? await getUserById(intent.userId) : null
-          if (
-            !intent ||
-            !userInfo ||
-            googleProfile.email !== intent.email ||
-            userInfo.email !== intent.email
-          ) {
-            ;(await cookies()).delete(DELETE_INTENT_COOKIE)
-            return `/${intent?.locale ?? 'en'}/settings/account?deleteVerification=failed`
-          }
-          // Reverification must never create or switch accounts.
-          return true
-        }
+        const reauth = await checkReauthSignIn(
+          await cookies(),
+          googleProfile.email,
+          getUserById,
+        )
+        // Reverification must never create or switch accounts.
+        if (reauth !== null) return reauth
         const newUsers: NewUser = {
           name: googleProfile.name,
           email: googleProfile.email,
